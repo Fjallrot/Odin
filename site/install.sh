@@ -3,7 +3,7 @@
 # Usage: curl -fsSL https://odin.fjallrot.com/install.sh | sh
 set -eu
 
-REPO="${ODIN_REPO:-appss11/Odin}"
+REPO="${ODIN_REPO:-Fjallrot/Odin}"
 INSTALL_DIR="${ODIN_INSTALL_DIR:-$HOME/.local/bin}"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"

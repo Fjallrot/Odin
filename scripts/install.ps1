@@ -2,7 +2,7 @@
 # Usage: irm https://odin.fjallrot.com/install.ps1 | iex
 $ErrorActionPreference = "Stop"
 
-$Repo = if ($env:ODIN_REPO) { $env:ODIN_REPO } else { "appss11/Odin" }
+$Repo = if ($env:ODIN_REPO) { $env:ODIN_REPO } else { "Fjallrot/Odin" }
 $InstallDir = if ($env:ODIN_INSTALL_DIR) { $env:ODIN_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA "Odin\bin" }
 $Url = "https://github.com/$Repo/releases/latest/download/odin-windows-x86_64.zip"
 

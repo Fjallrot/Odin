@@ -447,9 +447,9 @@ fn install_odin(
             "description": "Silent desktop guardian MCP plugin with Focused Folders, Time-Based Leases, Secret Leak Shield, Auto-Undo, and native Floating Ask-First Cards.",
             "logo": "assets/logo.svg",
             "homepage": "https://odin.fjallrot.com",
-            "repository": "https://github.com/appss11/odin",
+            "repository": "https://github.com/Fjallrot/Odin",
             "author": {
-                "name": "appss11",
+                "name": "Fjallrot",
                 "url": "https://fjallrot.com"
             },
             "suggestedPrompts": [

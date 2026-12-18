@@ -1,6 +1,6 @@
 # Commercial Licensing for Odin
 
-Copyright (c) 2026 appss11. All rights reserved.
+Copyright (c) 2026 Fjallrot. All rights reserved.
 
 **Odin** is dual-licensed:
 
@@ -13,4 +13,4 @@ To purchase a commercial license or discuss enterprise/team licensing, please re
 
 - Website: https://fjallrot.com (Odin: https://odin.fjallrot.com)
 - Email: odin@fjallrot.com
-- Source & Issues: https://github.com/appss11/odin
+- Source & Issues: https://github.com/Fjallrot/Odin

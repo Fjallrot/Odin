@@ -9,7 +9,7 @@ Odin is dual-licensed under the **GNU Affero General Public License v3.0 (`AGPL-
 To keep Odin sustainable and legally clean under both licenses, by submitting a pull request, patch, or other contribution to this repository, you agree that:
 
 1. Your contribution is your original work (or you have the right to submit it).
-2. You grant the Odin project maintainer (**appss11**) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable copyright and patent license to use, modify, distribute, and relicense your contribution under both **AGPL-3.0** and **Odin's Commercial License**.
+2. You grant the Odin project maintainer (**Fjallrot**) a perpetual, worldwide, non-exclusive, royalty-free, irrevocable copyright and patent license to use, modify, distribute, and relicense your contribution under both **AGPL-3.0** and **Odin's Commercial License**.
 3. You retain ownership of your own copyright to your contribution.
 
 ## Development Quick Start

@@ -5,13 +5,13 @@
   "version": "0.1.1",
   "description": "Edit files and build projects safely with Focused Folders, Time-Based Leases, Secret Leak Shield, Auto-Undo, and compact Floating Ask-First Cards.",
   "author": {
-    "name": "appss11",
+    "name": "Fjallrot",
     "url": "https://fjallrot.com"
   },
   "homepage": "https://odin.fjallrot.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/appss11/odin"
+    "url": "https://github.com/Fjallrot/Odin"
   },
   "license": "AGPL-3.0-only",
   "server": {
