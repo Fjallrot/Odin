@@ -61,3 +61,13 @@ odin undo                           # Restore the last file changed by AI
 odin pause / odin resume            # Freeze or resume all AI calls
 odin revoke --all                   # Panic switch: clear focus & all leases
 ```
+
+## License
+
+Odin is dual-licensed under:
+
+- **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)** — see [LICENSE](LICENSE). Free to use, inspect, and modify; any distributed or network-hosted derivative must remain open-source under AGPL-3.0.
+- **Commercial License** — see [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) if you want to use or bundle Odin in closed-source or proprietary software.
+
+Contributions are welcome under the terms in [CONTRIBUTING.md](CONTRIBUTING.md).
+

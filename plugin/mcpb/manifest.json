@@ -7,7 +7,7 @@
   "author": {
     "name": "Odin Contributors"
   },
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "server": {
     "type": "binary",
     "entry_point": "bin/odin",
