@@ -1,0 +1,400 @@
+use crate::daemon::DaemonEngine;
+use anyhow::Result;
+use chrono::Utc;
+use muda::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::WindowId;
+
+#[derive(Clone)]
+enum TrayAction {
+    PickFocus,
+    ClearFocus,
+    QuickLease(i64),
+    RevokeLease(String),
+    UndoSnapshot(String),
+    ToggleAskDelete,
+    ToggleAskShell,
+    ToggleAskSensitive,
+    ToggleSecretShield,
+    ToggleSandboxShell,
+    TogglePause,
+    RevokeAll,
+    TestCard,
+    Quit,
+}
+
+/// Runs Odin's silent background Menu Bar icon (no Dock icon, no open windows).
+pub fn run_tray_loop(
+    engine: Arc<DaemonEngine>,
+    rt_handle: tokio::runtime::Handle,
+) -> Result<()> {
+    let mut builder = EventLoop::builder();
+
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        builder.with_activation_policy(ActivationPolicy::Accessory);
+    }
+
+    let event_loop = builder.build()?;
+    let mut app = OdinTrayApp {
+        engine,
+        rt_handle,
+        tray_icon: None,
+        action_map: HashMap::new(),
+        last_revision: 0,
+        last_refresh: Instant::now() - Duration::from_secs(60),
+    };
+
+    event_loop.run_app(&mut app)?;
+    Ok(())
+}
+
+struct OdinTrayApp {
+    engine: Arc<DaemonEngine>,
+    rt_handle: tokio::runtime::Handle,
+    tray_icon: Option<TrayIcon>,
+    action_map: HashMap<muda::MenuId, TrayAction>,
+    last_revision: u64,
+    last_refresh: Instant,
+}
+
+impl OdinTrayApp {
+    fn rebuild_menu(&mut self) {
+        let Ok(status) = self.rt_handle.block_on(self.engine.status()) else {
+            return;
+        };
+
+        let menu = Menu::new();
+        let mut actions = HashMap::new();
+        let now = Utc::now();
+
+        let header = if status.state.paused {
+            "Odin — PAUSED (AI Blocked)"
+        } else if status.pending_approvals > 0 {
+            "Odin — Waiting on Approval…"
+        } else {
+            "Odin — Watching Quietly"
+        };
+        let _ = menu.append(&MenuItem::new(header, false, None));
+        let _ = menu.append(&PredefinedMenuItem::separator());
+
+        // Focused Folder section
+        let focus_label = match &status.state.focused_folder {
+            Some(p) => {
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| format!("Focus: {n}"))
+                    .unwrap_or_else(|| format!("Focus: {}", p.display()));
+                name
+            }
+            None => "Focus: None (Ask-First Everywhere)".to_string(),
+        };
+        let _ = menu.append(&MenuItem::new(focus_label, false, None));
+
+        let pick_item = MenuItem::new("Choose Focused Folder…", true, None);
+        actions.insert(pick_item.id().clone(), TrayAction::PickFocus);
+        let _ = menu.append(&pick_item);
+
+        if status.state.focused_folder.is_some() {
+            let clear_item = MenuItem::new("Clear Focused Folder", true, None);
+            actions.insert(clear_item.id().clone(), TrayAction::ClearFocus);
+            let _ = menu.append(&clear_item);
+        }
+
+        let _ = menu.append(&PredefinedMenuItem::separator());
+
+        // Active Time-Based Leases submenu
+        let leases_title = format!("Active Leases ({})", status.state.leases.len());
+        let leases_sub = Submenu::new(leases_title, true);
+        let grant_15 = MenuItem::new("Grant 15m Folder Lease…", true, None);
+        actions.insert(grant_15.id().clone(), TrayAction::QuickLease(15));
+        let _ = leases_sub.append(&grant_15);
+        let grant_60 = MenuItem::new("Grant 1h Folder Lease…", true, None);
+        actions.insert(grant_60.id().clone(), TrayAction::QuickLease(60));
+        let _ = leases_sub.append(&grant_60);
+        let _ = leases_sub.append(&PredefinedMenuItem::separator());
+
+        if status.state.leases.is_empty() {
+            let _ = leases_sub.append(&MenuItem::new("No active time-based leases", false, None));
+        } else {
+            for lease in &status.state.leases {
+                let folder_name = lease
+                    .path_scope
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("path");
+                let label = format!(
+                    "Revoke: {} ({}, {})",
+                    folder_name,
+                    lease.scope.label(),
+                    lease.remaining_label(now)
+                );
+                let item = MenuItem::new(label, true, None);
+                actions.insert(item.id().clone(), TrayAction::RevokeLease(lease.id.clone()));
+                let _ = leases_sub.append(&item);
+            }
+        }
+        let _ = menu.append(&leases_sub);
+
+        // Recent Activity submenu
+        let activity_sub = Submenu::new(
+            format!("Recent Activity ({})", status.recent_activity.len()),
+            true,
+        );
+        if status.recent_activity.is_empty() {
+            let _ = activity_sub.append(&MenuItem::new("No AI activity recorded yet", false, None));
+        } else {
+            for act in status.recent_activity.iter().take(10) {
+                let short_target = std::path::Path::new(&act.target)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(&act.target);
+                let label = format!(
+                    "{} [{}] {} {}",
+                    act.timestamp.format("%H:%M"),
+                    act.outcome,
+                    act.tool,
+                    short_target
+                );
+                let _ = activity_sub.append(&MenuItem::new(label, false, None));
+            }
+        }
+        let _ = menu.append(&activity_sub);
+
+        // Auto-Undo Snapshots submenu
+        let undo_sub = Submenu::new(
+            format!("Undo Recent Changes ({})", status.recent_snapshots.len()),
+            true,
+        );
+        if status.recent_snapshots.is_empty() {
+            let _ = undo_sub.append(&MenuItem::new("No recent edits to undo", false, None));
+        } else {
+            for snap in status.recent_snapshots.iter().take(8) {
+                let fname = snap
+                    .path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("file");
+                let label = format!("Undo {}: {} [{}]", snap.action, fname, snap.id);
+                let item = MenuItem::new(label, true, None);
+                actions.insert(item.id().clone(), TrayAction::UndoSnapshot(snap.id.clone()));
+                let _ = undo_sub.append(&item);
+            }
+        }
+        let _ = menu.append(&undo_sub);
+
+        // Guardrails submenu
+        let g = &status.state.guardrails;
+        let guard_sub = Submenu::new("Guardrails", true);
+        let g_del = CheckMenuItem::new("Ask before deleting files", true, g.ask_on_delete, None);
+        actions.insert(g_del.id().clone(), TrayAction::ToggleAskDelete);
+        let g_sh = CheckMenuItem::new("Ask before running commands", true, g.ask_on_shell, None);
+        actions.insert(g_sh.id().clone(), TrayAction::ToggleAskShell);
+        let g_sens = CheckMenuItem::new(
+            "Ask on sensitive files (.env / keys)",
+            true,
+            g.ask_on_sensitive_file,
+            None,
+        );
+        actions.insert(g_sens.id().clone(), TrayAction::ToggleAskSensitive);
+        let g_sec = CheckMenuItem::new("Secret Leak Shield on read", true, g.secret_leak_shield, None);
+        actions.insert(g_sec.id().clone(), TrayAction::ToggleSecretShield);
+        let g_sb = CheckMenuItem::new("OS-Sandbox shell commands", true, g.sandbox_shell, None);
+        actions.insert(g_sb.id().clone(), TrayAction::ToggleSandboxShell);
+        let _ = guard_sub.append_items(&[&g_del, &g_sh, &g_sens, &g_sec, &g_sb]);
+        let _ = menu.append(&guard_sub);
+
+        let _ = menu.append(&PredefinedMenuItem::separator());
+
+        let pause_item = CheckMenuItem::new("Pause All AI", true, status.state.paused, None);
+        actions.insert(pause_item.id().clone(), TrayAction::TogglePause);
+        let _ = menu.append(&pause_item);
+
+        let revoke_item = MenuItem::new("Revoke All & Clear Focus", true, None);
+        actions.insert(revoke_item.id().clone(), TrayAction::RevokeAll);
+        let _ = menu.append(&revoke_item);
+
+        let test_item = MenuItem::new("Preview Floating Card", true, None);
+        actions.insert(test_item.id().clone(), TrayAction::TestCard);
+        let _ = menu.append(&test_item);
+
+        let _ = menu.append(&PredefinedMenuItem::separator());
+
+        let quit_item = MenuItem::new("Quit Odin", true, None);
+        actions.insert(quit_item.id().clone(), TrayAction::Quit);
+        let _ = menu.append(&quit_item);
+
+        if let Some(tray) = &self.tray_icon {
+            tray.set_menu(Some(Box::new(menu)));
+        } else if let Ok(icon) = build_odin_eye_icon() {
+            if let Ok(tray) = TrayIconBuilder::new()
+                .with_tooltip("Odin — AI Desktop Guardian")
+                .with_icon(icon)
+                .with_icon_as_template(true)
+                .with_menu(Box::new(menu))
+                .build()
+            {
+                self.tray_icon = Some(tray);
+            }
+        }
+
+        self.action_map = actions;
+        self.last_revision = self.engine.revision();
+        self.last_refresh = Instant::now();
+    }
+
+    fn handle_action(&mut self, action: TrayAction, event_loop: &ActiveEventLoop) {
+        match action {
+            TrayAction::PickFocus => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Choose Odin Focused Folder")
+                    .pick_folder()
+                {
+                    let _ = self.rt_handle.block_on(self.engine.set_focus(folder));
+                }
+            }
+            TrayAction::ClearFocus => {
+                let _ = self.rt_handle.block_on(self.engine.clear_focus());
+            }
+            TrayAction::QuickLease(minutes) => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title(format!("Choose Folder for {minutes}m Odin Lease"))
+                    .pick_folder()
+                {
+                    let _ = self.rt_handle.block_on(self.engine.add_lease(
+                        folder,
+                        odin_core::policy::LeaseScope::ReadWrite,
+                        minutes,
+                        None,
+                        Some(format!("Menu bar {minutes}m lease")),
+                    ));
+                }
+            }
+            TrayAction::RevokeLease(id) => {
+                let _ = self.rt_handle.block_on(self.engine.revoke_lease(&id));
+            }
+            TrayAction::UndoSnapshot(id) => {
+                let _ = self
+                    .rt_handle
+                    .block_on(self.engine.undo_snapshot(Some(&id)));
+            }
+            TrayAction::ToggleAskDelete
+            | TrayAction::ToggleAskShell
+            | TrayAction::ToggleAskSensitive
+            | TrayAction::ToggleSecretShield
+            | TrayAction::ToggleSandboxShell => {
+                if let Ok(status) = self.rt_handle.block_on(self.engine.status()) {
+                    let mut g = status.state.guardrails;
+                    match action {
+                        TrayAction::ToggleAskDelete => g.ask_on_delete = !g.ask_on_delete,
+                        TrayAction::ToggleAskShell => g.ask_on_shell = !g.ask_on_shell,
+                        TrayAction::ToggleAskSensitive => {
+                            g.ask_on_sensitive_file = !g.ask_on_sensitive_file
+                        }
+                        TrayAction::ToggleSecretShield => {
+                            g.secret_leak_shield = !g.secret_leak_shield
+                        }
+                        TrayAction::ToggleSandboxShell => g.sandbox_shell = !g.sandbox_shell,
+                        _ => {}
+                    }
+                    let _ = self.rt_handle.block_on(self.engine.set_guardrails(g));
+                }
+            }
+            TrayAction::TogglePause => {
+                if let Ok(status) = self.rt_handle.block_on(self.engine.status()) {
+                    let _ = self
+                        .rt_handle
+                        .block_on(self.engine.set_paused(!status.state.paused));
+                }
+            }
+            TrayAction::RevokeAll => {
+                let _ = self.rt_handle.block_on(self.engine.revoke_all());
+            }
+            TrayAction::TestCard => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe)
+                        .args(["card", "--demo"])
+                        .stdin(std::process::Stdio::null())
+                        .stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null())
+                        .spawn();
+                }
+            }
+            TrayAction::Quit => {
+                self.engine.request_shutdown();
+                event_loop.exit();
+                return;
+            }
+        }
+        self.rebuild_menu();
+    }
+}
+
+impl ApplicationHandler for OdinTrayApp {
+    fn resumed(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.tray_icon.is_none() {
+            self.rebuild_menu();
+        }
+    }
+
+    fn window_event(&mut self, _event_loop: &ActiveEventLoop, _id: WindowId, _event: WindowEvent) {}
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        event_loop.set_control_flow(ControlFlow::WaitUntil(
+            Instant::now() + Duration::from_millis(250),
+        ));
+
+        while let Ok(ev) = MenuEvent::receiver().try_recv() {
+            if let Some(action) = self.action_map.get(&ev.id).cloned() {
+                self.handle_action(action, event_loop);
+            }
+        }
+
+        // Refresh menu when state changed or every 20s to update lease countdowns
+        let rev = self.engine.revision();
+        if rev != self.last_revision || self.last_refresh.elapsed() >= Duration::from_secs(20) {
+            self.rebuild_menu();
+        }
+    }
+}
+
+/// Generates a clean 22x22 minimalist "Eye of Odin" template icon in memory (no external asset files).
+fn build_odin_eye_icon() -> Result<Icon> {
+    let size: u32 = 22;
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let cx = 10.5_f32;
+    let cy = 10.5_f32;
+
+    for y in 0..size {
+        for x in 0..size {
+            let dx = x as f32 - cx;
+            let dy = y as f32 - cy;
+
+            // Almond eye outline: (dx/9)^2 + (dy/5.2)^2 ≈ 1
+            let eye_val = (dx / 8.8).powi(2) + (dy / 5.0).powi(2);
+            let on_outline = (0.72..=1.18).contains(&eye_val);
+
+            // Iris / pupil center
+            let r = (dx * dx + dy * dy).sqrt();
+            let on_pupil = r <= 2.6 || (3.8..=4.7).contains(&r) && eye_val < 0.85;
+
+            if on_outline || on_pupil {
+                let idx = ((y * size + x) * 4) as usize;
+                rgba[idx] = 255;
+                rgba[idx + 1] = 255;
+                rgba[idx + 2] = 255;
+                rgba[idx + 3] = 255;
+            }
+        }
+    }
+
+    Ok(Icon::from_rgba(rgba, size, size)?)
+}

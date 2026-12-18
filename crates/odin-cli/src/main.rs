@@ -1,0 +1,546 @@
+mod daemon;
+mod tray;
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use clap::{Parser, Subcommand, ValueEnum};
+use daemon::DaemonEngine;
+use odin_core::ipc::{IpcRequest, IpcResponse};
+use odin_core::policy::LeaseScope;
+use std::path::PathBuf;
+use tracing_subscriber::EnvFilter;
+
+#[derive(Parser)]
+#[command(
+    name = "odin",
+    version,
+    about = "Odin — Silent AI desktop guardian with Focused Folders, Time-Based Leases, and Floating Ask-First Cards"
+)]
+struct Cli {
+    /// Override the Unix domain socket path (or set ODIN_SOCKET)
+    #[arg(long, global = true)]
+    socket: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Copy, Clone, ValueEnum)]
+enum CliScope {
+    ReadOnly,
+    ReadWrite,
+    FullNoShell,
+    ShellOnly,
+    All,
+}
+
+impl From<CliScope> for LeaseScope {
+    fn from(s: CliScope) -> Self {
+        match s {
+            CliScope::ReadOnly => LeaseScope::ReadOnly,
+            CliScope::ReadWrite => LeaseScope::ReadWrite,
+            CliScope::FullNoShell => LeaseScope::FullNoShell,
+            CliScope::ShellOnly => LeaseScope::ShellOnly,
+            CliScope::All => LeaseScope::All,
+        }
+    }
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Run Odin silently in the background (with menu bar icon unless --headless)
+    Daemon {
+        /// Run without the menu bar tray icon (for servers or automated testing)
+        #[arg(long)]
+        headless: bool,
+        /// Disable spawning floating card popups (useful for automated tests)
+        #[arg(long)]
+        no_cards: bool,
+    },
+    /// Run the headless MCP JSON-RPC stdio bridge (configure your AI client to run `odin mcp`)
+    Mcp {
+        /// Do not auto-start the background daemon if it isn't running
+        #[arg(long)]
+        no_auto_spawn: bool,
+    },
+    /// Launch a compact floating Ask-First card (normally spawned automatically by the daemon)
+    Card {
+        /// Pending approval request ID
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Show a live preview of the floating card without connecting to a daemon
+        #[arg(long)]
+        demo: bool,
+    },
+    /// Focus Odin on a single folder (gives AI full access inside that folder only)
+    Focus { path: PathBuf },
+    /// Clear the current Focused Folder
+    Unfocus,
+    /// Grant a Time-Based Lease on a folder or file
+    Lease {
+        path: PathBuf,
+        #[arg(short, long, default_value_t = 15)]
+        minutes: i64,
+        #[arg(short, long, value_enum, default_value_t = CliScope::ReadWrite)]
+        scope: CliScope,
+        #[arg(long)]
+        command_prefix: Option<String>,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Revoke a specific lease by ID, or all leases + focus with --all
+    Revoke {
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Pause all AI tool calls immediately
+    Pause,
+    /// Resume AI tool calls
+    Resume,
+    /// Undo the most recent AI edit/delete (or a specific snapshot ID)
+    Undo { id: Option<String> },
+    /// Show Odin daemon status, Focused Folder, active leases, and recent activity
+    Status,
+    /// Stop the running background daemon
+    Stop,
+    /// Install silent login LaunchAgent & configure AI platforms (Antigravity, Claude Desktop, Cursor, Codex)
+    Install {
+        /// Install the Antigravity plugin bundle (~/.gemini/config/plugins/odin/)
+        #[arg(long)]
+        antigravity: bool,
+        /// Register Odin in Claude Desktop (claude_desktop_config.json)
+        #[arg(long)]
+        claude: bool,
+        /// Register Odin in Cursor (~/.cursor/mcp.json)
+        #[arg(long)]
+        cursor: bool,
+        /// Register Odin in OpenAI Codex (~/.codex/config.toml)
+        #[arg(long)]
+        codex: bool,
+        /// Configure all detected AI platforms automatically
+        #[arg(long)]
+        all: bool,
+    },
+}
+
+fn main() -> Result<()> {
+    // Log strictly to stderr so `odin mcp` stdout stays clean JSON-RPC
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let socket_path = match cli
+        .socket
+        .or_else(|| std::env::var_os("ODIN_SOCKET").map(PathBuf::from))
+    {
+        Some(p) => p,
+        None => odin_core::default_socket_path()?,
+    };
+
+    match cli.command {
+        Commands::Card { request_id, demo } => {
+            if demo {
+                let decision = odin_card::run_demo_card()?;
+                println!("Demo decision: {decision:?}");
+                return Ok(());
+            }
+            let req_id = request_id.context("--request-id is required unless --demo is set")?;
+            odin_card::run_floating_card(&socket_path, &req_id)?;
+            return Ok(());
+        }
+
+        Commands::Daemon { headless, no_cards } => {
+            let spawn_cards = !no_cards && !headless;
+            let engine = DaemonEngine::new(socket_path, spawn_cards)?;
+
+            if headless {
+                let rt = tokio::runtime::Runtime::new()?;
+                rt.block_on(engine.serve())?;
+            } else {
+                let rt = tokio::runtime::Runtime::new()?;
+                let handle = rt.handle().clone();
+                let bg_engine = engine.clone();
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<Result<()>>();
+                let server_task = rt.spawn(async move {
+                    if let Err(e) = bg_engine.serve_with_ready(ready_tx).await {
+                        tracing::error!("Odin daemon server exited: {e}");
+                    }
+                });
+
+                // Wait until socket bind succeeds (or abort before showing a duplicate tray icon!)
+                rt.block_on(ready_rx)
+                    .context("daemon server task terminated before startup")??;
+
+                // macOS AppKit / winit menu bar must run on the main thread
+                let tray_res = tray::run_tray_loop(engine.clone(), handle);
+                engine.request_shutdown();
+                let _ = rt.block_on(server_task);
+                tray_res?;
+            }
+            return Ok(());
+        }
+
+        _ => {}
+    }
+
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async move {
+        match cli.command {
+            Commands::Mcp { no_auto_spawn } => {
+                odin_mcp::run_mcp_stdio(socket_path, !no_auto_spawn).await?;
+            }
+            Commands::Focus { path } => {
+                let abs = if path.is_absolute() {
+                    path
+                } else {
+                    std::env::current_dir()?.join(path)
+                };
+                print_response(
+                    odin_mcp::send_ipc_request(&socket_path, &IpcRequest::SetFocus { path: abs })
+                        .await?,
+                );
+            }
+            Commands::Unfocus => {
+                print_response(
+                    odin_mcp::send_ipc_request(&socket_path, &IpcRequest::ClearFocus).await?,
+                );
+            }
+            Commands::Lease {
+                path,
+                minutes,
+                scope,
+                command_prefix,
+                note,
+            } => {
+                let abs = if path.is_absolute() {
+                    path
+                } else {
+                    std::env::current_dir()?.join(path)
+                };
+                print_response(
+                    odin_mcp::send_ipc_request(
+                        &socket_path,
+                        &IpcRequest::AddLease {
+                            path: abs,
+                            scope: scope.into(),
+                            minutes,
+                            command_prefix,
+                            note,
+                        },
+                    )
+                    .await?,
+                );
+            }
+            Commands::Revoke { id, all } => {
+                let req = if all {
+                    IpcRequest::RevokeAll
+                } else if let Some(id) = id {
+                    IpcRequest::RevokeLease { id }
+                } else {
+                    anyhow::bail!("Provide a lease ID or --all");
+                };
+                print_response(odin_mcp::send_ipc_request(&socket_path, &req).await?);
+            }
+            Commands::Pause => {
+                print_response(
+                    odin_mcp::send_ipc_request(&socket_path, &IpcRequest::SetPaused { paused: true })
+                        .await?,
+                );
+            }
+            Commands::Resume => {
+                print_response(
+                    odin_mcp::send_ipc_request(
+                        &socket_path,
+                        &IpcRequest::SetPaused { paused: false },
+                    )
+                    .await?,
+                );
+            }
+            Commands::Undo { id } => {
+                print_response(
+                    odin_mcp::send_ipc_request(&socket_path, &IpcRequest::UndoSnapshot { id })
+                        .await?,
+                );
+            }
+            Commands::Status => {
+                let resp = odin_mcp::send_ipc_request(&socket_path, &IpcRequest::GetStatus).await?;
+                print_response(resp);
+            }
+            Commands::Stop => {
+                print_response(
+                    odin_mcp::send_ipc_request(&socket_path, &IpcRequest::Shutdown).await?,
+                );
+            }
+            Commands::Install {
+                antigravity,
+                claude,
+                cursor,
+                codex,
+                all,
+            } => {
+                install_odin(antigravity, claude, cursor, codex, all)?;
+            }
+            Commands::Daemon { .. } | Commands::Card { .. } => unreachable!(),
+        }
+        Ok(())
+    })
+}
+
+fn print_response(resp: IpcResponse) {
+    match resp {
+        IpcResponse::Ok { message } => println!("{message}"),
+        IpcResponse::Error { message } => eprintln!("Error: {message}"),
+        IpcResponse::LeaseAdded { lease } => {
+            println!(
+                "Granted lease [{}]: {} ({}) until {}",
+                lease.id,
+                lease.path_scope.display(),
+                lease.scope.label(),
+                lease.expires_at.format("%H:%M:%S UTC")
+            );
+        }
+        IpcResponse::UndoCompleted { record } => {
+            println!(
+                "Undid {} on {} (snapshot {})",
+                record.action,
+                record.path.display(),
+                record.id
+            );
+        }
+        IpcResponse::Status { status } => {
+            let now = Utc::now();
+            println!(
+                "Odin v{} (pid {}) — {}",
+                status.version,
+                status.pid,
+                if status.state.paused {
+                    "PAUSED"
+                } else {
+                    "WATCHING"
+                }
+            );
+            println!(
+                "Focused Folder: {}",
+                status
+                    .state
+                    .focused_folder
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "None".to_string())
+            );
+            println!("Pending Ask-First Cards: {}", status.pending_approvals);
+            println!("Active Leases ({}):", status.state.leases.len());
+            for l in &status.state.leases {
+                println!(
+                    "  [{}] {} — {} ({})",
+                    l.id,
+                    l.path_scope.display(),
+                    l.scope.label(),
+                    l.remaining_label(now)
+                );
+            }
+            if !status.recent_activity.is_empty() {
+                println!("Recent Activity:");
+                for act in status.recent_activity.iter().take(6) {
+                    println!(
+                        "  {} [{}] {} {} — {}",
+                        act.timestamp.format("%H:%M:%S"),
+                        act.outcome,
+                        act.tool,
+                        act.target,
+                        act.detail
+                    );
+                }
+            }
+        }
+        other => println!("{other:?}"),
+    }
+}
+
+const EMBEDDED_LOGO_SVG: &str =
+    include_str!("../../../plugin/antigravity/assets/logo.svg");
+const EMBEDDED_SKILL_MD: &str =
+    include_str!("../../../plugin/antigravity/skills/odin/SKILL.md");
+const EMBEDDED_AGENTS_MD: &str =
+    include_str!("../../../plugin/antigravity/rules/AGENTS.md");
+
+fn install_odin(
+    antigravity: bool,
+    claude: bool,
+    cursor: bool,
+    codex: bool,
+    all: bool,
+) -> Result<()> {
+    let exe = std::env::current_exe().context("unable to resolve odin binary path")?;
+    let exe_str = exe.display().to_string();
+    let home = dirs::home_dir().context("unable to resolve home directory")?;
+
+    #[cfg(target_os = "macos")]
+    {
+        let agents_dir = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents_dir)?;
+        let plist_path = agents_dir.join("com.odin.daemon.plist");
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.odin.daemon</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe_str}</string>
+        <string>daemon</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+</dict>
+</plist>
+"#
+        );
+        std::fs::write(&plist_path, plist)?;
+        println!("✓ Wrote silent macOS LaunchAgent: {}", plist_path.display());
+        println!("  Start now: launchctl load -w \"{}\"", plist_path.display());
+    }
+
+    let mut configured_any = false;
+
+    // 1. Antigravity Plugin (~/.gemini/config/plugins/odin/)
+    if antigravity || (all && home.join(".gemini").exists()) {
+        let plugin_dir = home.join(".gemini/config/plugins/odin");
+        std::fs::create_dir_all(plugin_dir.join("assets"))?;
+        std::fs::create_dir_all(plugin_dir.join("skills/odin"))?;
+        std::fs::create_dir_all(plugin_dir.join("rules"))?;
+
+        let plugin_json = serde_json::json!({
+            "name": "odin",
+            "displayName": "Odin",
+            "version": env!("CARGO_PKG_VERSION"),
+            "description": "Silent desktop guardian MCP plugin with Focused Folders, Time-Based Leases, Secret Leak Shield, Auto-Undo, and native Floating Ask-First Cards.",
+            "logo": "assets/logo.svg",
+            "suggestedPrompts": [
+                "Check Odin status to see my focused folder and active leases",
+                "List the files in my focused folder and summarize the project",
+                "Help me refactor the code inside my focused folder safely"
+            ]
+        });
+        let mcp_json = serde_json::json!({
+            "mcpServers": {
+                "odin": {
+                    "command": exe_str,
+                    "args": ["mcp"]
+                }
+            }
+        });
+
+        std::fs::write(
+            plugin_dir.join("plugin.json"),
+            serde_json::to_string_pretty(&plugin_json)?,
+        )?;
+        std::fs::write(
+            plugin_dir.join("mcp_config.json"),
+            serde_json::to_string_pretty(&mcp_json)?,
+        )?;
+        std::fs::write(plugin_dir.join("assets/logo.svg"), EMBEDDED_LOGO_SVG)?;
+        std::fs::write(plugin_dir.join("skills/odin/SKILL.md"), EMBEDDED_SKILL_MD)?;
+        std::fs::write(plugin_dir.join("rules/AGENTS.md"), EMBEDDED_AGENTS_MD)?;
+        println!("✓ Installed Antigravity plugin: {}", plugin_dir.display());
+        configured_any = true;
+    }
+
+    // 2. Claude Desktop (~/Library/Application Support/Claude/claude_desktop_config.json)
+    #[cfg(target_os = "macos")]
+    {
+        let claude_dir = home.join("Library/Application Support/Claude");
+        if claude || (all && claude_dir.exists()) {
+            let cfg_path = claude_dir.join("claude_desktop_config.json");
+            upsert_mcp_json(&cfg_path, &exe_str)?;
+            println!("✓ Configured Claude Desktop: {}", cfg_path.display());
+            configured_any = true;
+        }
+    }
+
+    // 3. Cursor (~/.cursor/mcp.json)
+    let cursor_dir = home.join(".cursor");
+    if cursor || (all && cursor_dir.exists()) {
+        let cfg_path = cursor_dir.join("mcp.json");
+        upsert_mcp_json(&cfg_path, &exe_str)?;
+        println!("✓ Configured Cursor: {}", cfg_path.display());
+        configured_any = true;
+    }
+
+    // 4. OpenAI Codex (~/.codex/config.toml)
+    let codex_dir = home.join(".codex");
+    if codex || (all && codex_dir.exists()) {
+        std::fs::create_dir_all(&codex_dir)?;
+        let cfg_path = codex_dir.join("config.toml");
+        let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+        if !existing.contains("[mcp_servers.odin]") {
+            let block = format!(
+                "\n[mcp_servers.odin]\ncommand = \"{exe_str}\"\nargs = [\"mcp\"]\n"
+            );
+            std::fs::write(&cfg_path, format!("{existing}{block}"))?;
+        }
+        println!("✓ Configured OpenAI Codex: {}", cfg_path.display());
+        configured_any = true;
+    }
+
+    if !configured_any {
+        println!("\nTip: Run with --antigravity, --claude, --cursor, --codex, or --all to auto-configure AI clients.");
+        println!("Or add this MCP snippet manually:\n");
+        println!(
+            r#"{{
+  "mcpServers": {{
+    "odin": {{
+      "command": "{exe_str}",
+      "args": ["mcp"]
+    }}
+  }}
+}}"#
+        );
+    }
+
+    Ok(())
+}
+
+fn upsert_mcp_json(path: &std::path::Path, exe_str: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut root: serde_json::Value = if path.exists() {
+        let raw = std::fs::read_to_string(path)?;
+        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!({}))
+    } else {
+        serde_json::json!({})
+    };
+
+    if !root.is_object() {
+        root = serde_json::json!({});
+    }
+    let obj = root.as_object_mut().unwrap();
+    let servers = obj
+        .entry("mcpServers")
+        .or_insert_with(|| serde_json::json!({}));
+    if !servers.is_object() {
+        *servers = serde_json::json!({});
+    }
+    servers.as_object_mut().unwrap().insert(
+        "odin".to_string(),
+        serde_json::json!({
+            "command": exe_str,
+            "args": ["mcp"]
+        }),
+    );
+
+    std::fs::write(path, serde_json::to_string_pretty(&root)?)?;
+    Ok(())
+}

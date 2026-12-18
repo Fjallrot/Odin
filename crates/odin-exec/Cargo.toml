@@ -1,0 +1,16 @@
+[package]
+name = "odin-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+odin-core = { path = "../odin-core" }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+tokio.workspace = true
+walkdir.workspace = true

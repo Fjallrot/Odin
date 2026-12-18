@@ -1,0 +1,10 @@
+{
+  "name": "odin",
+  "version": "0.1.0",
+  "description": "Odin — Silent AI desktop guardian with Focused Folders, Time-Based Leases, Auto-Undo, and Floating Ask-First Cards.",
+  "author": {
+    "name": "Odin Contributors"
+  },
+  "license": "MIT",
+  "mcpServers": "./.mcp.json"
+}

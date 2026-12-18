@@ -1,0 +1,1 @@
+When using the `odin` MCP tools, call `odin_status` first to learn the user's active Focused Folder and Time-Based Leases. Keep edits within authorized folders unless the user explicitly asks to work elsewhere, and always honor denials or notes returned from Odin's floating Ask-First cards.

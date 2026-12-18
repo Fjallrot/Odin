@@ -1,0 +1,37 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/odin-core",
+    "crates/odin-exec",
+    "crates/odin-mcp",
+    "crates/odin-card",
+    "crates/odin-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+dirs = "6.0"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+egui = "0.31"
+muda = "0.16"
+regex = "1.11"
+rfd = "0.15"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+similar = "2.7"
+thiserror = "2.0"
+tokio = { version = "1.44", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tray-icon = "0.20"
+uuid = { version = "1.16", features = ["v4", "serde"] }
+walkdir = "2.5"
+winit = "0.30"

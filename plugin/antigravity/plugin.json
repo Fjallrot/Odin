@@ -1,0 +1,12 @@
+{
+  "name": "odin",
+  "displayName": "Odin",
+  "version": "0.1.0",
+  "description": "Silent desktop guardian MCP plugin with Focused Folders, Time-Based Leases, Secret Leak Shield, Auto-Undo, and native Floating Ask-First Cards.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Check Odin status to see my focused folder and active leases",
+    "List the files in my focused folder and summarize the project",
+    "Help me refactor the code inside my focused folder safely"
+  ]
+}

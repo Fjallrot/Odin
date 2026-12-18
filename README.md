@@ -1,0 +1,63 @@
+# Odin
+
+> *His eyes were everywhere.*
+
+**Odin** is a lightweight, single-binary Rust MCP desktop guardian that runs silently in the background (zero terminal windows, no Dock icon) so AI assistants (Claude Desktop, Cursor, Antigravity, etc.) can help you build projects and edit files **safely**.
+
+## Key Features
+
+- **Focused Folder (1-Folder Full Access):** Lock Odin onto one project folder via the menu bar (or `odin focus <path>`). Inside that folder, the AI can read, create, and edit freely with zero popups. Everything outside triggers an Ask-First card.
+- **Small, Noticeable Floating Ask-First Cards:** On-demand compact top-right floating cards (zero idle GPU/RAM!) showing the exact diff or command, risk level, and one-click actions: **Allow Once**, **15m**, **1h**, **Focus Folder**, or **Deny (with note)**.
+- **Time-Based Agreements (Leases):** Temporary scoped permissions (`odin lease ~/Downloads -m 15 -s read-write`) that auto-expire and display live countdowns in the menu bar.
+- **User Protection Built In:**
+  - **Hard-Locked Vault:** `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/Library/Keychains`, browser profiles, `/System`, and Odin's own state are always blocked.
+  - **Sensitive File Guard:** `.env`, private keys (`*.pem`, `*.key`), and `.git/hooks` prompt even inside a Focused Folder.
+  - **Secret Leak Shield:** Detects API keys, private keys, and DB credential URIs on `read_file` and offers **Allow Redacted**, **Allow Raw Once**, or **Deny**.
+  - **Silent Auto-Undo Snapshots:** Every AI write, edit, or delete saves an automatic backup so you can undo in 1 click from the menu bar or `odin undo`.
+  - **OS-Sandboxed Headless Commands:** On macOS, `run_command` runs completely headlessly (no terminal window) inside `sandbox-exec`, restricting writes to your Focused Folder + `/tmp` and blocking reads of credential vaults at the OS level.
+  - **Pause & Revoke All:** Instant panic switches in the menu bar and CLI.
+
+## Build & Run
+
+```bash
+cargo build --release
+```
+
+The single binary is at `target/release/odin`.
+
+### Preview the Floating Ask-First Card
+
+```bash
+./target/release/odin card --demo
+```
+
+### Run Silently in the Background (Menu Bar)
+
+```bash
+./target/release/odin install
+```
+
+This creates a silent macOS LaunchAgent (`~/Library/LaunchAgents/com.odin.daemon.plist`) and prints the MCP config snippet to paste into Claude Desktop, Cursor, or Antigravity:
+
+```json
+{
+  "mcpServers": {
+    "odin": {
+      "command": "/Users/home/code/rust/Plugins/odin/target/release/odin",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### CLI Commands
+
+```bash
+odin daemon                         # Start background daemon + menu bar icon
+odin focus ~/code/my-project        # Give AI full access inside one folder
+odin lease ~/Downloads -m 15        # 15-minute read/write agreement
+odin status                         # Inspect focus, leases, and recent activity
+odin undo                           # Restore the last file changed by AI
+odin pause / odin resume            # Freeze or resume all AI calls
+odin revoke --all                   # Panic switch: clear focus & all leases
+```

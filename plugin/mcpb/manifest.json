@@ -1,0 +1,22 @@
+{
+  "manifest_version": "0.2",
+  "name": "odin",
+  "display_name": "Odin — AI Desktop Guardian",
+  "version": "0.1.0",
+  "description": "Edit files and build projects safely with Focused Folders, Time-Based Leases, Secret Leak Shield, Auto-Undo, and compact Floating Ask-First Cards.",
+  "author": {
+    "name": "Odin Contributors"
+  },
+  "license": "MIT",
+  "server": {
+    "type": "binary",
+    "entry_point": "bin/odin",
+    "mcp_config": {
+      "command": "${__dirname}/bin/odin",
+      "args": ["mcp"]
+    }
+  },
+  "compatibility": {
+    "platforms": ["darwin", "linux", "win32"]
+  }
+}
