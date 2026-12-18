@@ -20,9 +20,15 @@ struct TestEnv {
 impl TestEnv {
     fn start() -> Self {
         let short_id = &Uuid::new_v4().to_string()[..8];
+        #[cfg(unix)]
         let root = PathBuf::from(format!("/tmp/odin-e2e-{short_id}"));
+        #[cfg(windows)]
+        let root = std::env::temp_dir().join(format!("odin-e2e-{short_id}"));
         let data_dir = root.join("data");
+        #[cfg(unix)]
         let sock = root.join("odin.sock");
+        #[cfg(windows)]
+        let sock = root.join("odin.ipc.json");
         fs::create_dir_all(&data_dir).unwrap();
 
         let mut daemon = Command::new(odin_bin())

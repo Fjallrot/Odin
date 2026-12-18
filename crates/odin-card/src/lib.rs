@@ -1,14 +1,14 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use egui::{Color32, CornerRadius, FontId, Frame, Margin, RichText, Stroke, Vec2};
 use odin_core::ipc::{ApprovalDecision, IpcRequest, IpcResponse};
 use odin_core::policy::{ActionKind, ApprovalRequest, LeaseScope, RiskLevel};
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
+use odin_core::transport;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const CARD_WIDTH: f32 = 388.0;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SystemAccent {
     Graphite,
@@ -19,10 +19,11 @@ enum SystemAccent {
     Blue,
     Purple,
     Pink,
+    Custom(u8, u8, u8),
 }
 
 impl SystemAccent {
-    /// Reads the user's platform accent color (macOS System Settings -> Appearance -> Accent Color).
+    /// Reads the user's platform accent color (macOS Appearance or Windows DWM Registry).
     fn detect() -> Self {
         #[cfg(target_os = "macos")]
         {
@@ -46,12 +47,43 @@ impl SystemAccent {
                 }
             }
         }
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            if let Ok(out) = std::process::Command::new("reg")
+                .args([
+                    "query",
+                    r"HKCU\Software\Microsoft\Windows\DWM",
+                    "/v",
+                    "AccentColor",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+            {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    if let Some(hex) = stdout
+                        .split_whitespace()
+                        .find(|tok| tok.starts_with("0x") || tok.starts_with("0X"))
+                    {
+                        if let Ok(abgr) = u32::from_str_radix(&hex[2..], 16) {
+                            let r = (abgr & 0xFF) as u8;
+                            let g = ((abgr >> 8) & 0xFF) as u8;
+                            let b = ((abgr >> 16) & 0xFF) as u8;
+                            return SystemAccent::Custom(r, g, b);
+                        }
+                    }
+                }
+            }
+        }
         SystemAccent::Blue
     }
 
-    /// Apple HIG sRGB system accent colors adapted for Light vs Dark mode.
+    /// Platform system accent color adapted for Light vs Dark mode.
     fn color(self, dark: bool) -> Color32 {
         match (self, dark) {
+            (SystemAccent::Custom(r, g, b), _) => Color32::from_rgb(r, g, b),
             (SystemAccent::Graphite, false) => Color32::from_rgb(120, 120, 128),
             (SystemAccent::Graphite, true) => Color32::from_rgb(152, 152, 157),
             (SystemAccent::Red, false) => Color32::from_rgb(255, 59, 48),
@@ -203,6 +235,31 @@ fn detect_initial_dark_mode() -> bool {
                     .eq_ignore_ascii_case("Dark");
         }
     }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                "/v",
+                "AppsUseLightTheme",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if stdout.contains("0x1") {
+                    return false;
+                }
+                if stdout.contains("0x0") {
+                    return true;
+                }
+            }
+        }
+    }
     true
 }
 
@@ -236,16 +293,10 @@ pub fn run_demo_card() -> Result<ApprovalDecision> {
 }
 
 fn fetch_pending_approval(socket_path: &Path, request_id: &str) -> Result<ApprovalRequest> {
-    let mut stream = UnixStream::connect(socket_path)
-        .with_context(|| format!("failed to connect to Odin daemon at {}", socket_path.display()))?;
     let payload = serde_json::to_string(&IpcRequest::GetPendingApproval {
         request_id: request_id.to_string(),
     })?;
-    writeln!(stream, "{payload}")?;
-    stream.flush()?;
-
-    let mut line = String::new();
-    BufReader::new(&stream).read_line(&mut line)?;
+    let line = transport::sync_exchange(socket_path, &payload)?;
     let resp: IpcResponse = serde_json::from_str(&line)?;
     match resp {
         IpcResponse::PendingApproval { request } => Ok(request),
@@ -259,17 +310,11 @@ fn submit_decision(
     request_id: &str,
     decision: ApprovalDecision,
 ) -> Result<()> {
-    let mut stream = UnixStream::connect(socket_path)
-        .with_context(|| format!("failed to connect to Odin daemon at {}", socket_path.display()))?;
     let payload = serde_json::to_string(&IpcRequest::SubmitDecision {
         request_id: request_id.to_string(),
         decision,
     })?;
-    writeln!(stream, "{payload}")?;
-    stream.flush()?;
-
-    let mut line = String::new();
-    let _ = BufReader::new(&stream).read_line(&mut line);
+    let _ = transport::sync_exchange(socket_path, &payload)?;
     Ok(())
 }
 

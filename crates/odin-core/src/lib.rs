@@ -3,6 +3,7 @@ pub mod path_guard;
 pub mod policy;
 pub mod secrets;
 pub mod snapshots;
+pub mod transport;
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -64,7 +65,14 @@ pub fn runtime_dir() -> Result<PathBuf> {
 }
 
 pub fn default_socket_path() -> Result<PathBuf> {
-    Ok(runtime_dir()?.join("odin.sock"))
+    #[cfg(unix)]
+    {
+        Ok(runtime_dir()?.join("odin.sock"))
+    }
+    #[cfg(windows)]
+    {
+        Ok(runtime_dir()?.join("odin.ipc.json"))
+    }
 }
 
 pub fn state_path() -> Result<PathBuf> {

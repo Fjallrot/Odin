@@ -5,9 +5,33 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tracing::{debug, warn};
+
+type BoxRead = Box<dyn AsyncRead + Unpin + Send>;
+type BoxWrite = Box<dyn AsyncWrite + Unpin + Send>;
+
+#[cfg(unix)]
+async fn connect_endpoint(socket_path: &Path) -> Result<(BoxRead, BoxWrite)> {
+    let stream = tokio::net::UnixStream::connect(socket_path)
+        .await
+        .with_context(|| format!("Odin daemon is not running at {}", socket_path.display()))?;
+    let (r, w) = stream.into_split();
+    Ok((Box::new(r), Box::new(w)))
+}
+
+#[cfg(windows)]
+async fn connect_endpoint(socket_path: &Path) -> Result<(BoxRead, BoxWrite)> {
+    let ep = odin_core::transport::read_windows_endpoint(socket_path)?;
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", ep.port))
+        .await
+        .with_context(|| format!("Odin daemon is not running on 127.0.0.1:{}", ep.port))?;
+    let auth = format!("AUTH {}\n", ep.token);
+    stream.write_all(auth.as_bytes()).await?;
+    stream.flush().await?;
+    let (r, w) = stream.into_split();
+    Ok((Box::new(r), Box::new(w)))
+}
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -161,9 +185,9 @@ pub async fn run_mcp_stdio(socket_path: PathBuf, auto_spawn_daemon: bool) -> Res
 async fn connect_or_spawn_daemon(
     socket_path: &Path,
     auto_spawn: bool,
-) -> Result<UnixStream> {
-    if let Ok(stream) = UnixStream::connect(socket_path).await {
-        return Ok(stream);
+) -> Result<(BoxRead, BoxWrite)> {
+    if let Ok(pair) = connect_endpoint(socket_path).await {
+        return Ok(pair);
     }
 
     if !auto_spawn {
@@ -182,13 +206,19 @@ async fn connect_or_spawn_daemon(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         let _ = cmd.spawn();
     }
 
     for _ in 0..40 {
         tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Ok(stream) = UnixStream::connect(socket_path).await {
-            return Ok(stream);
+        if let Ok(pair) = connect_endpoint(socket_path).await {
+            return Ok(pair);
         }
     }
 
@@ -206,8 +236,7 @@ async fn invoke_daemon_tool(
     progress_token: Option<Value>,
     stdout: std::sync::Arc<tokio::sync::Mutex<tokio::io::Stdout>>,
 ) -> Result<(String, bool)> {
-    let stream = connect_or_spawn_daemon(socket_path, auto_spawn).await?;
-    let (read_half, mut write_half) = stream.into_split();
+    let (read_half, mut write_half) = connect_or_spawn_daemon(socket_path, auto_spawn).await?;
 
     let req = IpcRequest::ToolCall { tool, arguments };
     let mut payload = serde_json::to_string(&req)?;
@@ -263,10 +292,7 @@ async fn invoke_daemon_tool(
 
 /// Sends a single non-streaming management IPC request to the Odin daemon.
 pub async fn send_ipc_request(socket_path: &Path, request: &IpcRequest) -> Result<IpcResponse> {
-    let stream = UnixStream::connect(socket_path)
-        .await
-        .with_context(|| format!("Odin daemon is not running at {}", socket_path.display()))?;
-    let (read_half, mut write_half) = stream.into_split();
+    let (read_half, mut write_half) = connect_endpoint(socket_path).await?;
 
     let mut payload = serde_json::to_string(request)?;
     payload.push('\n');

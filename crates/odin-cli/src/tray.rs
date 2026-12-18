@@ -235,13 +235,13 @@ impl OdinTrayApp {
         if let Some(tray) = &self.tray_icon {
             tray.set_menu(Some(Box::new(menu)));
         } else if let Ok(icon) = build_odin_eye_icon() {
-            if let Ok(tray) = TrayIconBuilder::new()
+            let builder = TrayIconBuilder::new()
                 .with_tooltip("Odin — AI Desktop Guardian")
                 .with_icon(icon)
-                .with_icon_as_template(true)
-                .with_menu(Box::new(menu))
-                .build()
-            {
+                .with_menu(Box::new(menu));
+            #[cfg(target_os = "macos")]
+            let builder = builder.with_icon_as_template(true);
+            if let Ok(tray) = builder.build() {
                 self.tray_icon = Some(tray);
             }
         }
@@ -320,12 +320,18 @@ impl OdinTrayApp {
             }
             TrayAction::TestCard => {
                 if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe)
-                        .args(["card", "--demo"])
+                    let mut cmd = std::process::Command::new(exe);
+                    cmd.args(["card", "--demo"])
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn();
+                        .stderr(std::process::Stdio::null());
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                    }
+                    let _ = cmd.spawn();
                 }
             }
             TrayAction::Quit => {

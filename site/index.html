@@ -363,7 +363,7 @@
 
     <div class="hero">
       <div>
-        <div class="pill">Rust · Single Binary · Zero Terminal Windows</div>
+        <div class="pill">Rust · macOS, Windows &amp; Linux · Zero Terminal Windows</div>
         <h1>His eyes were everywhere.</h1>
         <p class="sub">
           Let your AI assistant edit files and build projects safely—full freedom inside one
@@ -371,6 +371,10 @@
           and small native <strong>Floating Ask-First Cards</strong> whenever an action looks questionable.
         </p>
 
+        <div class="tabs" style="margin-bottom: 8px;">
+          <button class="tab active" onclick="setOsInstall('unix', this)">macOS / Linux</button>
+          <button class="tab" onclick="setOsInstall('windows', this)">Windows (PowerShell)</button>
+        </div>
         <div class="install-box">
           <code id="install-cmd">curl -fsSL https://odin.fjallrot.com/install.sh | sh</code>
           <button class="btn btn-primary" onclick="copyInstall()">Copy</button>
@@ -492,8 +496,17 @@ odin install --cursor`,
 odin install --codex`
     };
 
+    function setOsInstall(os, el) {
+      el.parentElement.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      el.classList.add('active');
+      document.getElementById('install-cmd').textContent =
+        os === 'windows'
+          ? 'irm https://odin.fjallrot.com/install.ps1 | iex'
+          : 'curl -fsSL https://odin.fjallrot.com/install.sh | sh';
+    }
+
     function showTab(key, el) {
-      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      el.parentElement.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
       el.classList.add('active');
       document.getElementById('setup-code').textContent = snippets[key];
     }

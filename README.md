@@ -19,8 +19,14 @@
 
 ## Quick Install
 
+**macOS / Linux:**
 ```bash
 curl -fsSL https://odin.fjallrot.com/install.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://odin.fjallrot.com/install.ps1 | iex
 ```
 
 Or build from source:

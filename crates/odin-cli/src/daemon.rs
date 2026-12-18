@@ -18,8 +18,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, oneshot, watch};
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -255,17 +254,50 @@ impl DaemonEngine {
             let _ = std::fs::remove_file(&self.socket_path);
         }
 
-        let listener = match UnixListener::bind(&self.socket_path)
+        #[cfg(unix)]
+        let listener = match tokio::net::UnixListener::bind(&self.socket_path)
             .with_context(|| format!("failed to bind Odin socket at {}", self.socket_path.display()))
         {
-            Ok(l) => l,
+            Ok(l) => {
+                odin_core::set_private_file_perms(&self.socket_path)?;
+                info!("Odin daemon listening on {}", self.socket_path.display());
+                l
+            }
             Err(e) => {
                 let _ = ready_tx.send(Err(anyhow::anyhow!("{e}")));
                 return Err(e);
             }
         };
-        odin_core::set_private_file_perms(&self.socket_path)?;
-        info!("Odin daemon listening on {}", self.socket_path.display());
+
+        #[cfg(windows)]
+        let (listener, session_token) = match tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .context("failed to bind Odin Windows loopback IPC listener")
+        {
+            Ok(l) => {
+                let port = l.local_addr()?.port();
+                let token = odin_core::transport::generate_session_token();
+                let ep = odin_core::transport::WindowsEndpoint {
+                    port,
+                    token: token.clone(),
+                };
+                if let Err(e) = odin_core::transport::write_windows_endpoint(&self.socket_path, &ep)
+                {
+                    let _ = ready_tx.send(Err(anyhow::anyhow!("{e}")));
+                    return Err(e);
+                }
+                info!(
+                    "Odin daemon listening on 127.0.0.1:{port} (endpoint {})",
+                    self.socket_path.display()
+                );
+                (l, token)
+            }
+            Err(e) => {
+                let _ = ready_tx.send(Err(anyhow::anyhow!("{e}")));
+                return Err(e);
+            }
+        };
+
         let _ = ready_tx.send(Ok(()));
 
         // Background lease expiration sweeper
@@ -294,11 +326,23 @@ impl DaemonEngine {
                     match accept_res {
                         Ok((stream, _)) => {
                             let engine = self.clone();
+                            #[cfg(unix)]
                             tokio::spawn(async move {
-                                if let Err(e) = engine.handle_connection(stream).await {
+                                let (r, w) = stream.into_split();
+                                if let Err(e) = engine.handle_connection(r, w, None).await {
                                     warn!("IPC connection error: {e}");
                                 }
                             });
+                            #[cfg(windows)]
+                            {
+                                let tok = session_token.clone();
+                                tokio::spawn(async move {
+                                    let (r, w) = stream.into_split();
+                                    if let Err(e) = engine.handle_connection(r, w, Some(tok)).await {
+                                        warn!("IPC connection error: {e}");
+                                    }
+                                });
+                            }
                         }
                         Err(e) => error!("socket accept error: {e}"),
                     }
@@ -316,9 +360,34 @@ impl DaemonEngine {
         Ok(())
     }
 
-    async fn handle_connection(self: Arc<Self>, stream: UnixStream) -> Result<()> {
-        let (read_half, mut write_half) = stream.into_split();
+    async fn handle_connection<R, W>(
+        self: Arc<Self>,
+        read_half: R,
+        mut write_half: W,
+        expected_token: Option<String>,
+    ) -> Result<()>
+    where
+        R: AsyncRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
         let mut reader = BufReader::new(read_half).lines();
+
+        if let Some(expected) = expected_token {
+            let Some(auth_line) = reader.next_line().await? else {
+                return Ok(());
+            };
+            let provided = auth_line.trim().strip_prefix("AUTH ").unwrap_or("");
+            if provided != expected {
+                send_frame(
+                    &mut write_half,
+                    &IpcResponse::Error {
+                        message: "Unauthorized Odin IPC client".to_string(),
+                    },
+                )
+                .await?;
+                return Ok(());
+            }
+        }
 
         let Some(line) = reader.next_line().await? else {
             return Ok(());
@@ -467,10 +536,10 @@ impl DaemonEngine {
         Ok(())
     }
 
-    async fn request_user_approval(
+    async fn request_user_approval<W: AsyncWrite + Unpin>(
         &self,
         approval: ApprovalRequest,
-        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        writer: &mut W,
     ) -> Result<ApprovalDecision> {
         let req_id = approval.request_id.clone();
         let (tx, mut rx) = oneshot::channel();
@@ -499,6 +568,12 @@ impl DaemonEngine {
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
                 if let Err(e) = cmd.spawn() {
                     warn!("failed to spawn Odin floating card: {e}");
                 }
@@ -534,14 +609,14 @@ impl DaemonEngine {
         }
     }
 
-    async fn authorize_action(
+    async fn authorize_action<W: AsyncWrite + Unpin>(
         &self,
         tool: &str,
         action: ActionKind,
         resolved_path: &Path,
         command: Option<&str>,
         preview: Option<String>,
-        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        writer: &mut W,
     ) -> Result<(), String> {
         let decision = {
             let mut st = self.state.lock().await;
@@ -664,11 +739,11 @@ impl DaemonEngine {
         self.state.lock().await.focused_folder.clone()
     }
 
-    async fn execute_tool(
+    async fn execute_tool<W: AsyncWrite + Unpin>(
         &self,
         tool: &str,
         arguments: Value,
-        writer: &mut tokio::net::unix::OwnedWriteHalf,
+        writer: &mut W,
     ) -> (String, bool) {
         match tool {
             "odin_status" => {
@@ -1039,16 +1114,9 @@ impl DaemonEngine {
 
 async fn is_daemon_responsive(socket_path: &Path) -> bool {
     let probe = async {
-        let mut stream = UnixStream::connect(socket_path).await.ok()?;
-        let mut payload = serde_json::to_string(&IpcRequest::Ping).ok()?;
-        payload.push('\n');
-        stream.write_all(payload.as_bytes()).await.ok()?;
-        stream.flush().await.ok()?;
-
-        let (read_half, _) = stream.into_split();
-        let mut reader = BufReader::new(read_half).lines();
-        let line = reader.next_line().await.ok()??;
-        let resp: IpcResponse = serde_json::from_str(&line).ok()?;
+        let resp = odin_mcp::send_ipc_request(socket_path, &IpcRequest::Ping)
+            .await
+            .ok()?;
         matches!(resp, IpcResponse::Pong).then_some(())
     };
     tokio::time::timeout(Duration::from_millis(600), probe)
@@ -1058,10 +1126,7 @@ async fn is_daemon_responsive(socket_path: &Path) -> bool {
         .is_some()
 }
 
-async fn send_frame(
-    writer: &mut tokio::net::unix::OwnedWriteHalf,
-    resp: &IpcResponse,
-) -> Result<()> {
+async fn send_frame<W: AsyncWrite + Unpin>(writer: &mut W, resp: &IpcResponse) -> Result<()> {
     let mut encoded = serde_json::to_string(resp)?;
     encoded.push('\n');
     writer.write_all(encoded.as_bytes()).await?;

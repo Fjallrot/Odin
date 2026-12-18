@@ -135,8 +135,9 @@ pub fn is_within(path: &Path, root: &Path) -> bool {
 /// or is a Sensitive File (Ask-First even inside a Focused Folder).
 pub fn classify_vault(resolved: &Path) -> VaultStatus {
     let path_str = resolved.to_string_lossy();
+    let normalized_slashes = path_str.replace('\\', "/");
 
-    // 1. OS-level critical directories (macOS & Unix)
+    // 1. OS-level critical directories (macOS, Linux & Windows)
     let system_blocked: &[(&str, &str)] = &[
         ("/System", "macOS protected system directory"),
         ("/private/etc/sudoers", "sudoers configuration"),
@@ -145,6 +146,8 @@ pub fn classify_vault(resolved: &Path) -> VaultStatus {
         ("/private/var/db/dslocal", "macOS local directory database"),
         ("/Library/Security", "macOS security configuration"),
         ("/Library/Keychains", "system keychains"),
+        ("C:\\Windows\\System32", "Windows protected system directory"),
+        ("C:\\Windows\\SysWOW64", "Windows protected system directory"),
     ];
     for (prefix, reason) in system_blocked {
         if is_within(resolved, Path::new(prefix)) {
@@ -162,6 +165,7 @@ pub fn classify_vault(resolved: &Path) -> VaultStatus {
             (".kube", "Kubernetes cluster credentials"),
             (".docker/config.json", "Docker registry auth"),
             (".netrc", "plaintext network credentials"),
+            // macOS credential stores & browser profiles
             ("Library/Keychains", "macOS user Keychain"),
             ("Library/Cookies", "browser/system cookies"),
             (
@@ -190,6 +194,30 @@ pub fn classify_vault(resolved: &Path) -> VaultStatus {
                 "1Password vault data",
             ),
             (".password-store", "password-store vault"),
+            // Windows credential stores & browser profiles
+            (
+                "AppData/Local/Google/Chrome/User Data",
+                "Chrome profile & credentials",
+            ),
+            (
+                "AppData/Local/Microsoft/Edge/User Data",
+                "Edge profile & credentials",
+            ),
+            (
+                "AppData/Local/BraveSoftware/Brave-Browser/User Data",
+                "Brave profile & credentials",
+            ),
+            (
+                "AppData/Roaming/Mozilla/Firefox/Profiles",
+                "Firefox profile & credentials",
+            ),
+            ("AppData/Local/1Password", "1Password vault data"),
+            (
+                "AppData/Roaming/Microsoft/Credentials",
+                "Windows Credential Manager",
+            ),
+            ("AppData/Roaming/Microsoft/Protect", "Windows DPAPI keys"),
+            ("AppData/Local/Microsoft/Vault", "Windows Credential Vault"),
         ];
 
         for (rel, reason) in user_vaults {
@@ -251,12 +279,12 @@ pub fn classify_vault(resolved: &Path) -> VaultStatus {
     }
 
     // Protect `.git/hooks` and `.git/config` from silent code-execution injection
-    if path_str.contains("/.git/hooks/") || path_str.ends_with("/.git/hooks") {
+    if normalized_slashes.contains("/.git/hooks/") || normalized_slashes.ends_with("/.git/hooks") {
         return VaultStatus::SensitiveFile(
             "Git hooks execute code automatically on git operations".to_string(),
         );
     }
-    if path_str.ends_with("/.git/config") {
+    if normalized_slashes.ends_with("/.git/config") {
         return VaultStatus::SensitiveFile("Git repository configuration".to_string());
     }
 

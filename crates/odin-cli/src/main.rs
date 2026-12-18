@@ -412,6 +412,25 @@ fn install_odin(
         println!("  Start now: launchctl load -w \"{}\"", plist_path.display());
     }
 
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = dirs::config_dir() {
+            let startup_dir = appdata.join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+            std::fs::create_dir_all(&startup_dir)?;
+            let vbs_path = startup_dir.join("Odin.vbs");
+            let escaped = exe_str.replace('"', "\"\"");
+            let vbs = format!(
+                "Set WshShell = CreateObject(\"WScript.Shell\")\r\nWshShell.Run \"\"\"{escaped}\"\" daemon\", 0, False\r\n"
+            );
+            std::fs::write(&vbs_path, vbs)?;
+            println!(
+                "✓ Wrote silent Windows Startup launcher: {}",
+                vbs_path.display()
+            );
+            println!("  Start now (hidden): wscript \"{}\"", vbs_path.display());
+        }
+    }
+
     let mut configured_any = false;
 
     // 1. Antigravity Plugin (~/.gemini/config/plugins/odin/)
@@ -463,7 +482,7 @@ fn install_odin(
         configured_any = true;
     }
 
-    // 2. Claude Desktop (~/Library/Application Support/Claude/claude_desktop_config.json)
+    // 2. Claude Desktop (macOS & Windows)
     #[cfg(target_os = "macos")]
     {
         let claude_dir = home.join("Library/Application Support/Claude");
@@ -472,6 +491,18 @@ fn install_odin(
             upsert_mcp_json(&cfg_path, &exe_str)?;
             println!("✓ Configured Claude Desktop: {}", cfg_path.display());
             configured_any = true;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = dirs::config_dir() {
+            let claude_dir = appdata.join("Claude");
+            if claude || (all && claude_dir.exists()) {
+                let cfg_path = claude_dir.join("claude_desktop_config.json");
+                upsert_mcp_json(&cfg_path, &exe_str)?;
+                println!("✓ Configured Claude Desktop: {}", cfg_path.display());
+                configured_any = true;
+            }
         }
     }
 
@@ -491,8 +522,9 @@ fn install_odin(
         let cfg_path = codex_dir.join("config.toml");
         let existing = std::fs::read_to_string(&cfg_path).unwrap_or_default();
         if !existing.contains("[mcp_servers.odin]") {
+            let toml_cmd = exe_str.replace('\\', "\\\\");
             let block = format!(
-                "\n[mcp_servers.odin]\ncommand = \"{exe_str}\"\nargs = [\"mcp\"]\n"
+                "\n[mcp_servers.odin]\ncommand = \"{toml_cmd}\"\nargs = [\"mcp\"]\n"
             );
             std::fs::write(&cfg_path, format!("{existing}{block}"))?;
         }
