@@ -9,22 +9,10 @@
     "url": "https://github.com/Fjallrot/Odin",
     "source": "github"
   },
-  "packages": [
+  "remotes": [
     {
-      "registryType": "mcpb",
-      "identifier": "https://github.com/Fjallrot/Odin/releases/download/v0.2.0/odin-darwin-arm64.mcpb",
-      "version": "0.2.0",
-      "transport": {
-        "type": "stdio"
-      }
-    },
-    {
-      "registryType": "mcpb",
-      "identifier": "https://github.com/Fjallrot/Odin/releases/download/v0.2.0/odin-windows-x86_64.mcpb",
-      "version": "0.2.0",
-      "transport": {
-        "type": "stdio"
-      }
+      "type": "streamable-http",
+      "url": "https://odin-relay.fjallrot.com/mcp"
     }
   ]
 }
