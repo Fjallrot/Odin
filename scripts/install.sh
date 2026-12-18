@@ -1,9 +1,9 @@
 #!/usr/bin/env sh
-# Odin one-line installer — host this file on Cloudflare Pages (e.g. https://yourdomain.com/odin/install.sh)
-# Usage: curl -fsSL https://yourdomain.com/odin/install.sh | sh
+# Odin one-line installer — hosted on Cloudflare Pages (https://odin.fjallrot.com/install.sh)
+# Usage: curl -fsSL https://odin.fjallrot.com/install.sh | sh
 set -eu
 
-REPO="${ODIN_REPO:-YOUR_GITHUB_USER/odin}"
+REPO="${ODIN_REPO:-appss11/odin}"
 INSTALL_DIR="${ODIN_INSTALL_DIR:-$HOME/.local/bin}"
 
 OS="$(uname -s | tr '[:upper:]' '[:lower:]')"

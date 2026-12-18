@@ -427,6 +427,12 @@ fn install_odin(
             "version": env!("CARGO_PKG_VERSION"),
             "description": "Silent desktop guardian MCP plugin with Focused Folders, Time-Based Leases, Secret Leak Shield, Auto-Undo, and native Floating Ask-First Cards.",
             "logo": "assets/logo.svg",
+            "homepage": "https://odin.fjallrot.com",
+            "repository": "https://github.com/appss11/odin",
+            "author": {
+                "name": "appss11",
+                "url": "https://fjallrot.com"
+            },
             "suggestedPrompts": [
                 "Check Odin status to see my focused folder and active leases",
                 "List the files in my focused folder and summarize the project",

@@ -11,5 +11,6 @@ Copyright (c) 2026 appss11. All rights reserved.
 
 To purchase a commercial license or discuss enterprise/team licensing, please reach out via:
 
-- Website: `<https://your-cloudflare-domain.com>`
-- Contact: `<your-commercial-contact-email>`
+- Website: https://fjallrot.com (Odin: https://odin.fjallrot.com)
+- Email: odin@fjallrot.com
+- Source & Issues: https://github.com/appss11/odin

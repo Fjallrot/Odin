@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Odin — Silent AI Desktop Guardian</title>
+  <meta name="description" content="Let AI edit files and build projects safely with Focused Folders, Time-Based Leases, Auto-Undo, and native Floating Ask-First Cards. Single lightweight Rust binary." />
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --surface-2: #ebebee;
+      --border: rgba(0, 0, 0, 0.10);
+      --text: #1c1c1e;
+      --text-2: #48484f;
+      --muted: #6e6e73;
+      --accent: #007aff;
+      --accent-soft: rgba(0, 122, 255, 0.11);
+      --accent-fg: #ffffff;
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.13);
+      --red: #dc2626;
+      --green: #15803d;
+      --card-bg: rgba(246, 246, 247, 0.96);
+      --shadow: 0 18px 50px rgba(0, 0, 0, 0.10);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111216;
+        --surface: #1b1c22;
+        --surface-2: #24262e;
+        --border: rgba(255, 255, 255, 0.11);
+        --text: #f5f5f7;
+        --text-2: #d1d1d6;
+        --muted: #8e8e93;
+        --accent: #0a84ff;
+        --accent-soft: rgba(10, 132, 255, 0.16);
+        --accent-fg: #ffffff;
+        --amber: #f59e0b;
+        --amber-soft: rgba(245, 158, 11, 0.18);
+        --red: #b92626;
+        --green: #34d399;
+        --card-bg: rgba(38, 38, 40, 0.94);
+        --shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .wrap {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 0 22px;
+    }
+
+    nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 0;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+
+    .brand img { width: 28px; height: 28px; }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.92rem;
+      color: var(--text-2);
+    }
+
+    .nav-links a { color: var(--text-2); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    .hero {
+      display: grid;
+      grid-template-columns: 1.15fr 0.95fr;
+      gap: 36px;
+      align-items: center;
+      padding: 36px 0 56px;
+    }
+
+    @media (max-width: 860px) {
+      .hero { grid-template-columns: 1fr; padding-top: 16px; }
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-bottom: 14px;
+    }
+
+    h1 {
+      font-size: clamp(2.1rem, 4.2vw, 3.1rem);
+      line-height: 1.1;
+      letter-spacing: -0.03em;
+      margin: 0 0 14px;
+    }
+
+    .sub {
+      font-size: 1.06rem;
+      color: var(--text-2);
+      margin: 0 0 24px;
+      max-width: 52ch;
+    }
+
+    .install-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px 10px 14px;
+      font-family: var(--mono);
+      font-size: 0.84rem;
+      margin-bottom: 14px;
+      overflow-x: auto;
+    }
+
+    .install-box code { white-space: nowrap; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      border: none;
+      border-radius: 9px;
+      font-family: inherit;
+      font-weight: 600;
+      font-size: 0.86rem;
+      padding: 8px 14px;
+      cursor: pointer;
+      transition: opacity 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn:active { transform: scale(0.98); }
+    .btn-primary { background: var(--accent); color: var(--accent-fg); }
+    .btn-secondary {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .cta-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    /* Interactive Odin Floating Card Mockup */
+    .odin-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      box-shadow: var(--shadow);
+      backdrop-filter: blur(18px);
+      max-width: 400px;
+      width: 100%;
+      margin-left: auto;
+    }
+
+    @media (max-width: 860px) {
+      .odin-card { margin: 0 auto; }
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.78rem;
+      margin-bottom: 8px;
+    }
+
+    .card-odin { font-weight: 700; color: var(--accent); letter-spacing: 0.02em; }
+    .badge-mod {
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+
+    .card-reason { font-weight: 600; font-size: 0.9rem; margin-bottom: 2px; }
+    .card-path {
+      font-family: var(--mono);
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-bottom: 10px;
+      word-break: break-all;
+    }
+
+    .card-diff {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      line-height: 1.5;
+      margin-bottom: 12px;
+    }
+
+    .diff-del { color: #ef4444; }
+    .diff-add { color: var(--green); }
+
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+
+    .cbtn {
+      border: none;
+      border-radius: 7px;
+      padding: 6px 10px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .cbtn-allow { background: var(--accent); color: #fff; }
+    .cbtn-sec { background: var(--surface-2); color: var(--text); }
+    .cbtn-deny { background: var(--red); color: #fff; }
+    .cbtn-focus {
+      background: var(--accent-soft);
+      color: var(--accent);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .card-feedback {
+      margin-top: 8px;
+      font-size: 0.78rem;
+      color: var(--muted);
+      min-height: 1.2em;
+    }
+
+    section { padding: 44px 0; border-top: 1px solid var(--border); }
+    h2 {
+      font-size: 1.55rem;
+      letter-spacing: -0.02em;
+      margin: 0 0 18px;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+
+    @media (max-width: 820px) { .grid { grid-template-columns: 1fr; } }
+
+    .feature {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+
+    .feature h3 { margin: 0 0 6px; font-size: 1rem; }
+    .feature p { margin: 0; font-size: 0.9rem; color: var(--text-2); }
+
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+    .tab {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-2);
+      border-radius: 8px;
+      padding: 7px 12px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab.active { background: var(--accent); color: #fff; border-color: transparent; }
+
+    pre {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.83rem;
+      margin: 0;
+    }
+
+    .license-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+
+    @media (max-width: 720px) { .license-grid { grid-template-columns: 1fr; } }
+
+    footer {
+      padding: 32px 0 48px;
+      border-top: 1px solid var(--border);
+      font-size: 0.85rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#">
+        <img src="./logo.svg" alt="Odin Eye Logo" />
+        <span>Odin</span>
+      </a>
+      <div class="nav-links">
+        <a href="#features">Protection</a>
+        <a href="#setup">AI Platforms</a>
+        <a href="#license">Licensing</a>
+        <a href="https://github.com/appss11/odin">GitHub</a>
+      </div>
+    </nav>
+
+    <div class="hero">
+      <div>
+        <div class="pill">Rust · Single Binary · Zero Terminal Windows</div>
+        <h1>His eyes were everywhere.</h1>
+        <p class="sub">
+          Let your AI assistant edit files and build projects safely—full freedom inside one
+          <strong>Focused Folder</strong>, <strong>Time-Based Leases</strong>, automatic 1-click undo,
+          and small native <strong>Floating Ask-First Cards</strong> whenever an action looks questionable.
+        </p>
+
+        <div class="install-box">
+          <code id="install-cmd">curl -fsSL https://odin.fjallrot.com/install.sh | sh</code>
+          <button class="btn btn-primary" onclick="copyInstall()">Copy</button>
+        </div>
+
+        <div class="cta-row">
+          <a class="btn btn-secondary" href="https://github.com/appss11/odin/releases/latest">Download Binary / .mcpb</a>
+          <a class="btn btn-secondary" href="https://github.com/appss11/odin">View Source (AGPL-3.0)</a>
+        </div>
+      </div>
+
+      <!-- Interactive Floating Ask-First Card -->
+      <div class="odin-card" aria-label="Interactive Odin Ask-First card preview">
+        <div class="card-head">
+          <span class="card-odin">◉ ODIN</span>
+          <span class="badge-mod">MODERATE</span>
+          <span style="color: var(--text-2);">Edit file</span>
+        </div>
+        <div class="card-reason">Outside your Focused Folder (Edit file)</div>
+        <div class="card-path">…/Documents/notes/roadmap.md</div>
+        <div class="card-diff">
+          <div class="diff-del">- status: draft</div>
+          <div class="diff-add">+ status: ready for launch</div>
+          <div class="diff-add">+ guard: Odin Ask-First</div>
+        </div>
+        <div class="card-actions">
+          <button class="cbtn cbtn-allow" onclick="demoAction('Allowed once — undo snapshot saved automatically.')">Allow Once</button>
+          <button class="cbtn cbtn-sec" onclick="demoAction('Granted a 15-minute Time-Based Lease on notes/ (auto-expires).')">15m</button>
+          <button class="cbtn cbtn-sec" onclick="demoAction('Granted a 1-hour Time-Based Lease on notes/ (auto-expires).')">1h</button>
+          <button class="cbtn cbtn-deny" onclick="demoAction('Denied cleanly — AI received your refusal and left the file untouched.')">Deny</button>
+        </div>
+        <div class="card-actions" style="margin-bottom:0;">
+          <button class="cbtn cbtn-focus" onclick="demoAction('Focused Folder set to notes/ — AI now has full access inside notes/ only.')">
+            <span>📁</span> Focus folder: notes
+          </button>
+        </div>
+        <div class="card-feedback" id="card-feedback">Try clicking any button on this interactive preview.</div>
+      </div>
+    </div>
+
+    <section id="features">
+      <h2>Built to protect you without getting in your way</h2>
+      <div class="grid">
+        <div class="feature">
+          <h3>Focused Folder Jail</h3>
+          <p>Pick one project folder from Odin's menu bar icon. Inside that folder, AI builds freely with zero popups; symlinks and <code>../</code> escapes are blocked.</p>
+        </div>
+        <div class="feature">
+          <h3>Time-Based Leases</h3>
+          <p>Grant temporary 15m or 1h agreements on any folder right from a floating card or the menu bar. Live countdowns auto-revoke when time runs out.</p>
+        </div>
+        <div class="feature">
+          <h3>Silent Auto-Undo</h3>
+          <p>Every AI write, edit, or delete saves a lightweight backup first. Revert any change in one click from Odin's menu bar or <code>odin undo</code>.</p>
+        </div>
+        <div class="feature">
+          <h3>Hard-Locked Vault</h3>
+          <p><code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.gnupg</code>, macOS Keychains, browser cookies, and <code>/System</code> are permanently unreachable by AI.</p>
+        </div>
+        <div class="feature">
+          <h3>Secret Leak Shield</h3>
+          <p>Detects API keys, private keys, and DB passwords before returning a file to an AI—letting you click <strong>Allow Redacted</strong> or <strong>Deny</strong>.</p>
+        </div>
+        <div class="feature">
+          <h3>OS-Sandboxed Commands</h3>
+          <p>Background commands never open noisy terminal windows and run inside macOS <code>sandbox-exec</code> so writes stay strictly inside your Focused Folder.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="setup">
+      <h2>Works with your favorite AI platforms</h2>
+      <div class="tabs">
+        <button class="tab active" onclick="showTab('auto', this)">Auto-Setup</button>
+        <button class="tab" onclick="showTab('antigravity', this)">Antigravity</button>
+        <button class="tab" onclick="showTab('claude', this)">Claude Desktop</button>
+        <button class="tab" onclick="showTab('cursor', this)">Cursor</button>
+        <button class="tab" onclick="showTab('codex', this)">OpenAI Codex</button>
+      </div>
+      <pre id="setup-code"></pre>
+    </section>
+
+    <section id="license">
+      <h2>Open-Source Core · Commercial Dual Licensing</h2>
+      <div class="license-grid">
+        <div class="feature">
+          <h3>Free &amp; Open Source (AGPL-3.0)</h3>
+          <p>100% local, zero telemetry, fully auditable Rust source code. Free for personal, academic, and open-source use.</p>
+        </div>
+        <div class="feature">
+          <h3>Commercial &amp; Odin Pro Inquiries</h3>
+          <p>Need a commercial license for proprietary bundling, team policies, or early access to hosted ChatGPT / device pairing? Email <a href="mailto:odin@fjallrot.com">odin@fjallrot.com</a>.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>© 2026 Fjällrot · Built in Rust</span>
+      <span>
+        <a href="https://fjallrot.com">fjallrot.com</a> ·
+        <a href="https://github.com/appss11/odin">GitHub</a> ·
+        <a href="mailto:odin@fjallrot.com">odin@fjallrot.com</a>
+      </span>
+    </footer>
+  </div>
+
+  <script>
+    const snippets = {
+      auto: `# Installs silent macOS LaunchAgent and configures all detected AI apps:
+odin install --all
+launchctl load -w ~/Library/LaunchAgents/com.odin.daemon.plist`,
+      antigravity: `# Installs the native Antigravity plugin (MCP + Skill + Rules + Eye Icon):
+odin install --antigravity`,
+      claude: `# Double-click odin-darwin-arm64.mcpb from GitHub Releases, or run:
+odin install --claude`,
+      cursor: `# Registers Odin in ~/.cursor/mcp.json:
+odin install --cursor`,
+      codex: `# Adds [mcp_servers.odin] to ~/.codex/config.toml:
+odin install --codex`
+    };
+
+    function showTab(key, el) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+      el.classList.add('active');
+      document.getElementById('setup-code').textContent = snippets[key];
+    }
+
+    function demoAction(msg) {
+      document.getElementById('card-feedback').textContent = msg;
+    }
+
+    function copyInstall() {
+      const text = document.getElementById('install-cmd').textContent;
+      navigator.clipboard.writeText(text);
+      const btn = document.querySelector('.install-box button');
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = 'Copy', 1500);
+    }
+
+    document.getElementById('setup-code').textContent = snippets.auto;
+  </script>
+</body>
+</html>

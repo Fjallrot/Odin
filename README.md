@@ -17,10 +17,17 @@
   - **OS-Sandboxed Headless Commands:** On macOS, `run_command` runs completely headlessly (no terminal window) inside `sandbox-exec`, restricting writes to your Focused Folder + `/tmp` and blocking reads of credential vaults at the OS level.
   - **Pause & Revoke All:** Instant panic switches in the menu bar and CLI.
 
-## Build & Run
+## Quick Install
+
+```bash
+curl -fsSL https://odin.fjallrot.com/install.sh | sh
+```
+
+Or build from source:
 
 ```bash
 cargo build --release
+./target/release/odin install --all
 ```
 
 The single binary is at `target/release/odin`.
