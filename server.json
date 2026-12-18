@@ -1,0 +1,30 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "com.fjallrot/odin",
+  "title": "Odin — Silent AI Desktop Guardian",
+  "description": "Let AI edit files and build projects safely with Focused Folders, Time-Based Leases, Hard-Locked Vault, Secret Leak Shield, Auto-Undo, and native Floating Ask-First Cards.",
+  "version": "0.2.0",
+  "websiteUrl": "https://odin.fjallrot.com",
+  "repository": {
+    "url": "https://github.com/Fjallrot/Odin",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/Fjallrot/Odin/releases/download/v0.2.0/odin-darwin-arm64.mcpb",
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/Fjallrot/Odin/releases/download/v0.2.0/odin-windows-x86_64.mcpb",
+      "version": "0.2.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
