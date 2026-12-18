@@ -1,8 +1,8 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "com.fjallrot/odin",
+  "name": "io.github.Fjallrot/odin",
   "title": "Odin — Silent AI Desktop Guardian",
-  "description": "Let AI edit files and build projects safely with Focused Folders, Time-Based Leases, Hard-Locked Vault, Secret Leak Shield, Auto-Undo, and native Floating Ask-First Cards.",
+  "description": "Silent Rust AI desktop guardian with Focused Folders, Leases, Auto-Undo & Ask-First cards.",
   "version": "0.2.0",
   "websiteUrl": "https://odin.fjallrot.com",
   "repository": {
