@@ -104,7 +104,7 @@ enum Commands {
     /// Pair a remote AI client (e.g. ChatGPT Web) safely via your Cloudflare Workers relay
     Pair {
         /// Cloudflare Worker relay base URL
-        #[arg(long, default_value = "https://relay.odin.fjallrot.com")]
+        #[arg(long, default_value = "https://odin-relay.fjallrot.com")]
         relay: String,
     },
     /// Show paired remote clients and relay connection status

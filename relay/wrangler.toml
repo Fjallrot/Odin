@@ -3,7 +3,7 @@ main = "src/index.ts"
 compatibility_date = "2025-02-01"
 
 routes = [
-  { pattern = "relay.odin.fjallrot.com", custom_domain = true }
+  { pattern = "odin-relay.fjallrot.com", custom_domain = true }
 ]
 
 [[durable_objects.bindings]]

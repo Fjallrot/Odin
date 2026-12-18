@@ -18,10 +18,10 @@ npx wrangler login
 npx wrangler deploy
 ```
 
-Then attach your custom domain (e.g. `relay.odin.fjallrot.com`) in Cloudflare Dashboard → **Workers & Pages → odin-relay → Settings → Domains & Routes**.
+Then attach your custom domain (e.g. `odin-relay.fjallrot.com`) in Cloudflare Dashboard → **Workers & Pages → odin-relay → Settings → Domains & Routes**.
 
 Finally, pair your Mac/PC:
 
 ```bash
-odin pair --relay https://relay.odin.fjallrot.com
+odin pair --relay https://odin-relay.fjallrot.com
 ```
