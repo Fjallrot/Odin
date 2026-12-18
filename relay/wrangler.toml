@@ -2,10 +2,9 @@ name = "odin-relay"
 main = "src/index.ts"
 compatibility_date = "2025-02-01"
 
-# Attach your custom subdomain in Cloudflare Dashboard or uncomment below:
-# routes = [
-#   { pattern = "relay.odin.fjallrot.com", custom_domain = true }
-# ]
+routes = [
+  { pattern = "relay.odin.fjallrot.com", custom_domain = true }
+]
 
 [[durable_objects.bindings]]
 name = "ODIN_ROOMS"
