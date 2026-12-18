@@ -1,4 +1,5 @@
 mod daemon;
+mod relay;
 mod tray;
 
 use anyhow::{Context, Result};
@@ -100,6 +101,23 @@ enum Commands {
     Resume,
     /// Undo the most recent AI edit/delete (or a specific snapshot ID)
     Undo { id: Option<String> },
+    /// Pair a remote AI client (e.g. ChatGPT Web) safely via your Cloudflare Workers relay
+    Pair {
+        /// Cloudflare Worker relay base URL
+        #[arg(long, default_value = "https://relay.odin.fjallrot.com")]
+        relay: String,
+    },
+    /// Show paired remote clients and relay connection status
+    Devices,
+    /// Revoke a paired remote client by ID, or all paired clients with --all
+    Unpair {
+        id: Option<String>,
+        #[arg(long)]
+        all: bool,
+        /// Also disconnect and forget the configured relay URL
+        #[arg(long)]
+        disconnect_relay: bool,
+    },
     /// Show Odin daemon status, Focused Folder, active leases, and recent activity
     Status,
     /// Stop the running background daemon
@@ -267,6 +285,71 @@ fn main() -> Result<()> {
                         .await?,
                 );
             }
+            Commands::Pair { relay } => {
+                run_pair_cli(&socket_path, &relay).await?;
+            }
+            Commands::Devices => {
+                let resp = odin_mcp::send_ipc_request(&socket_path, &IpcRequest::GetStatus).await?;
+                if let IpcResponse::Status { status } = resp {
+                    match &status.state.relay {
+                        Some(r) => {
+                            println!(
+                                "Relay: {} ({})",
+                                r.relay_url,
+                                if status.relay_connected {
+                                    "CONNECTED"
+                                } else {
+                                    "DISCONNECTED"
+                                }
+                            );
+                            println!("Device ID: {}", r.device_id);
+                            println!(
+                                "MCP URL: {}/mcp/{}",
+                                r.relay_url.trim_end_matches('/'),
+                                r.device_id
+                            );
+                        }
+                        None => println!("Relay: Not configured (run `odin pair`)"),
+                    }
+                    println!("Paired Clients ({}):", status.state.paired_clients.len());
+                    for c in &status.state.paired_clients {
+                        println!(
+                            "  [{}] {} — paired {}",
+                            c.id,
+                            c.name,
+                            c.created_at.format("%Y-%m-%d %H:%M UTC")
+                        );
+                    }
+                } else {
+                    print_response(resp);
+                }
+            }
+            Commands::Unpair {
+                id,
+                all,
+                disconnect_relay,
+            } => {
+                let has_id = id.is_some();
+                if all || has_id {
+                    let target = if all { None } else { id };
+                    print_response(
+                        odin_mcp::send_ipc_request(
+                            &socket_path,
+                            &IpcRequest::UnpairClient { id: target },
+                        )
+                        .await?,
+                    );
+                }
+                if disconnect_relay {
+                    print_response(
+                        odin_mcp::send_ipc_request(&socket_path, &IpcRequest::DisconnectRelay)
+                            .await?,
+                    );
+                }
+                if !all && !has_id && !disconnect_relay {
+                    anyhow::bail!("Provide a client ID, --all, or --disconnect-relay");
+                }
+            }
             Commands::Status => {
                 let resp = odin_mcp::send_ipc_request(&socket_path, &IpcRequest::GetStatus).await?;
                 print_response(resp);
@@ -334,6 +417,18 @@ fn print_response(resp: IpcResponse) {
                     .unwrap_or_else(|| "None".to_string())
             );
             println!("Pending Ask-First Cards: {}", status.pending_approvals);
+            if let Some(r) = &status.state.relay {
+                println!(
+                    "Relay: {} ({}, {} paired client(s))",
+                    r.relay_url,
+                    if status.relay_connected {
+                        "CONNECTED"
+                    } else {
+                        "OFFLINE"
+                    },
+                    status.state.paired_clients.len()
+                );
+            }
             println!("Active Leases ({}):", status.state.leases.len());
             for l in &status.state.leases {
                 println!(
@@ -360,6 +455,48 @@ fn print_response(resp: IpcResponse) {
         }
         other => println!("{other:?}"),
     }
+}
+
+async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str) -> Result<()> {
+    let normalized = relay_url.trim_end_matches('/').to_string();
+
+    // Reuse existing device_id/device_token if already configured for the same relay
+    let existing = match odin_mcp::send_ipc_request(socket_path, &IpcRequest::GetStatus).await? {
+        IpcResponse::Status { status } => status.state.relay,
+        other => anyhow::bail!("unexpected daemon response: {other:?}"),
+    };
+
+    let cfg = match existing {
+        Some(r) if r.relay_url.trim_end_matches('/') == normalized => r,
+        _ => odin_core::policy::RelayConfig {
+            relay_url: normalized.clone(),
+            device_id: uuid::Uuid::new_v4().simple().to_string()[..16].to_string(),
+            device_token: odin_core::generate_bearer_token(),
+        },
+    };
+
+    // Register with the Cloudflare Worker relay & mint a 2-minute one-time pairing code
+    let init = relay::init_pairing(&cfg.relay_url, &cfg.device_id, &cfg.device_token).await?;
+
+    // Tell the background Odin daemon to connect outbound immediately
+    let resp = odin_mcp::send_ipc_request(
+        socket_path,
+        &IpcRequest::ConfigureRelay { config: cfg },
+    )
+    .await?;
+    if let IpcResponse::Error { message } = resp {
+        anyhow::bail!("daemon failed to configure relay: {message}");
+    }
+
+    println!("◉ Odin Pairing Code (expires in {}s):\n", init.expires_in);
+    println!("    {}\n", init.pairing_code);
+    println!("1. Open:  {}", init.pair_url);
+    println!("2. Enter the pairing code above and click \"Request Pairing\".");
+    println!("3. Click \"Approve Pairing\" on the floating Odin card that appears on your desktop.");
+    println!("\nYour ChatGPT / Remote MCP Endpoint:");
+    println!("  {}", init.mcp_url);
+    println!("\nDevice ID: {}", init.device_id);
+    Ok(())
 }
 
 const EMBEDDED_LOGO_SVG: &str =

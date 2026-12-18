@@ -1,4 +1,7 @@
-use crate::policy::{ActionKind, ApprovalRequest, Guardrails, Lease, LeaseScope, PolicyState};
+use crate::policy::{
+    ActionKind, ApprovalRequest, Guardrails, Lease, LeaseScope, PairedClient, PolicyState,
+    RelayConfig,
+};
 use crate::snapshots::SnapshotRecord;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -43,6 +46,8 @@ pub struct DaemonStatus {
     pub pid: u32,
     pub state: PolicyState,
     pub pending_approvals: usize,
+    #[serde(default)]
+    pub relay_connected: bool,
     pub recent_activity: Vec<ActivityEntry>,
     pub recent_snapshots: Vec<SnapshotRecord>,
 }
@@ -90,6 +95,16 @@ pub enum IpcRequest {
         guardrails: Guardrails,
     },
     UndoSnapshot {
+        id: Option<String>,
+    },
+    ConfigureRelay {
+        config: RelayConfig,
+    },
+    DisconnectRelay,
+    AddPairedClient {
+        client: PairedClient,
+    },
+    UnpairClient {
         id: Option<String>,
     },
     Shutdown,

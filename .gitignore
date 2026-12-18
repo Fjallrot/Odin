@@ -5,6 +5,10 @@
 # Packaged release bundles
 /dist/
 
+# Cloudflare Worker relay build/deps
+/relay/node_modules/
+/relay/.wrangler/
+
 # OS & editor files
 .DS_Store
 Thumbs.db

@@ -3,8 +3,8 @@ use chrono::Utc;
 use odin_core::ipc::{ActivityEntry, ApprovalDecision, DaemonStatus, IpcRequest, IpcResponse};
 use odin_core::path_guard::{safe_resolve, VaultStatus, classify_vault};
 use odin_core::policy::{
-    ActionKind, ApprovalRequest, Guardrails, Lease, LeaseScope, PolicyDecision, PolicyState,
-    RiskLevel, evaluate, suggested_folder_for,
+    ActionKind, ApprovalRequest, Guardrails, Lease, LeaseScope, PairedClient, PolicyDecision,
+    PolicyState, RelayConfig, RiskLevel, evaluate, suggested_folder_for,
 };
 use odin_core::secrets;
 use odin_core::snapshots::SnapshotStore;
@@ -16,10 +16,10 @@ use std::io::Write as IoWrite;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{Mutex, oneshot, watch};
+use tokio::sync::{Mutex, Notify, oneshot, watch};
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -33,6 +33,7 @@ struct PendingEntry {
 
 pub struct DaemonEngine {
     pub socket_path: PathBuf,
+    pub relay_notify: Arc<Notify>,
     state_file: PathBuf,
     audit_file: PathBuf,
     spawn_cards: bool,
@@ -40,6 +41,7 @@ pub struct DaemonEngine {
     snapshots: SnapshotStore,
     pending: Mutex<HashMap<String, PendingEntry>>,
     activity: Mutex<VecDeque<ActivityEntry>>,
+    relay_connected: AtomicBool,
     revision: AtomicU64,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -54,6 +56,7 @@ impl DaemonEngine {
 
         Ok(Arc::new(Self {
             socket_path,
+            relay_notify: Arc::new(Notify::new()),
             state_file,
             audit_file,
             spawn_cards,
@@ -61,9 +64,162 @@ impl DaemonEngine {
             snapshots,
             pending: Mutex::new(HashMap::new()),
             activity: Mutex::new(VecDeque::with_capacity(MAX_RECENT_ACTIVITY)),
+            relay_connected: AtomicBool::new(false),
             revision: AtomicU64::new(1),
             shutdown_tx,
         }))
+    }
+
+    pub fn set_relay_connected(&self, connected: bool) {
+        let prev = self.relay_connected.swap(connected, Ordering::Relaxed);
+        if prev != connected {
+            self.bump_revision();
+        }
+    }
+
+    pub async fn relay_config(&self) -> Option<RelayConfig> {
+        self.state.lock().await.relay.clone()
+    }
+
+    pub async fn configure_relay(&self, config: RelayConfig) -> Result<()> {
+        let mut st = self.state.lock().await;
+        st.relay = Some(config);
+        st.save(&self.state_file)?;
+        drop(st);
+        self.relay_notify.notify_waiters();
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub async fn disconnect_relay(&self) -> Result<()> {
+        let mut st = self.state.lock().await;
+        st.relay = None;
+        st.save(&self.state_file)?;
+        drop(st);
+        self.set_relay_connected(false);
+        self.relay_notify.notify_waiters();
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub async fn add_paired_client(&self, client: PairedClient) -> Result<()> {
+        let mut st = self.state.lock().await;
+        st.prune_expired();
+        st.paired_clients.push(client);
+        st.save(&self.state_file)?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub async fn unpair_client(&self, id: Option<&str>) -> Result<usize> {
+        let (removed, relay_cfg) = {
+            let mut st = self.state.lock().await;
+            let before = st.paired_clients.len();
+            match id {
+                Some(target) => st.paired_clients.retain(|c| c.id != target),
+                None => st.paired_clients.clear(),
+            }
+            let removed = before - st.paired_clients.len();
+            if removed > 0 {
+                st.save(&self.state_file)?;
+            }
+            (removed, st.relay.clone())
+        };
+        if let Some(cfg) = relay_cfg {
+            crate::relay::notify_relay_revoke(&cfg, id).await;
+        }
+        if removed > 0 {
+            self.bump_revision();
+        }
+        Ok(removed)
+    }
+
+    pub async fn verify_paired_client(&self, client_id: &str, token_hash: &str) -> bool {
+        let mut st = self.state.lock().await;
+        if st.prune_expired() {
+            let _ = st.save(&self.state_file);
+            self.bump_revision();
+        }
+        if st.paused {
+            return false;
+        }
+        st.paired_clients
+            .iter()
+            .any(|c| c.id == client_id && c.token_hash == token_hash)
+    }
+
+    /// Triggers an Odin Floating Pairing Confirmation Card on the user's desktop.
+    /// Only if the user explicitly clicks "Approve Pairing" is a client token minted and stored.
+    pub async fn approve_remote_pairing(
+        &self,
+        client_name: &str,
+        pairing_code: &str,
+    ) -> Result<(String, String, String), String> {
+        if self.state.lock().await.paused {
+            return Err("Odin is currently paused by the user".to_string());
+        }
+
+        let req = ApprovalRequest {
+            request_id: Uuid::new_v4().to_string()[..8].to_string(),
+            action: ActionKind::Pair,
+            risk: RiskLevel::High,
+            title: format!("Pair remote client: {client_name}"),
+            reason: format!("Remote AI \"{client_name}\" wants to pair with Odin"),
+            target_path: PathBuf::from(format!("Pairing code: {pairing_code}")),
+            suggested_folder: PathBuf::from(client_name),
+            command: None,
+            preview: Some(format!(
+                "Client: {client_name}\nCode:   {pairing_code}\n\nPaired clients still obey your Focused Folder,\nVault denylist, Secret Shield & Ask-First cards."
+            )),
+            allow_redacted_option: false,
+            created_at: Utc::now(),
+        };
+
+        let mut sink = tokio::io::sink();
+        let choice = self
+            .request_user_approval(req, &mut sink)
+            .await
+            .map_err(|e| format!("Pairing card error: {e}"))?;
+
+        match choice {
+            ApprovalDecision::AllowOnce => {
+                let client_id = Uuid::new_v4().to_string()[..8].to_string();
+                let client_token = odin_core::generate_bearer_token();
+                let token_hash = odin_core::sha256_hex(&client_token);
+                let client = PairedClient {
+                    id: client_id.clone(),
+                    name: client_name.to_string(),
+                    token_hash: token_hash.clone(),
+                    created_at: Utc::now(),
+                    expires_at: None,
+                    read_only: false,
+                };
+                self.add_paired_client(client)
+                    .await
+                    .map_err(|e| format!("Failed saving paired client: {e}"))?;
+                self.record_activity(
+                    "odin_pair",
+                    ActionKind::Pair,
+                    client_name,
+                    "paired",
+                    &format!("Approved pairing {client_id} (code {pairing_code})"),
+                )
+                .await;
+                Ok((client_id, client_token, token_hash))
+            }
+            ApprovalDecision::Deny { reason } => {
+                let msg = reason.unwrap_or_else(|| "Pairing denied by user in Odin".to_string());
+                self.record_activity("odin_pair", ActionKind::Pair, client_name, "denied", &msg)
+                    .await;
+                Err(msg)
+            }
+            _ => Err("Pairing cancelled".to_string()),
+        }
+    }
+
+    pub async fn execute_tool_remote(&self, tool: &str, arguments: Value) -> (String, bool) {
+        let mut sink = tokio::io::sink();
+        self.execute_tool(tool, arguments, &mut sink).await
     }
 
     pub fn revision(&self) -> u64 {
@@ -97,6 +253,7 @@ impl DaemonEngine {
             pid: std::process::id(),
             state: state_clone,
             pending_approvals,
+            relay_connected: self.relay_connected.load(Ordering::Relaxed),
             recent_activity,
             recent_snapshots,
         })
@@ -319,6 +476,13 @@ impl DaemonEngine {
             }
         });
 
+        // Background outbound TLS relay loop (active whenever `odin pair` has configured a relay)
+        let relay_engine = self.clone();
+        let relay_shutdown = self.shutdown_tx.subscribe();
+        tokio::spawn(async move {
+            crate::relay::run_relay_loop(relay_engine, relay_shutdown).await;
+        });
+
         let mut shutdown_rx = self.shutdown_tx.subscribe();
         loop {
             tokio::select! {
@@ -473,6 +637,38 @@ impl DaemonEngine {
             IpcRequest::UndoSnapshot { id } => {
                 match self.undo_snapshot(id.as_deref()).await {
                     Ok(record) => send_frame(&mut write_half, &IpcResponse::UndoCompleted { record }).await?,
+                    Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
+                }
+            }
+            IpcRequest::ConfigureRelay { config } => {
+                match self.configure_relay(config).await {
+                    Ok(()) => send_frame(&mut write_half, &IpcResponse::Ok {
+                        message: "Relay configured and connecting".to_string(),
+                    }).await?,
+                    Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
+                }
+            }
+            IpcRequest::DisconnectRelay => {
+                match self.disconnect_relay().await {
+                    Ok(()) => send_frame(&mut write_half, &IpcResponse::Ok {
+                        message: "Relay disconnected".to_string(),
+                    }).await?,
+                    Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
+                }
+            }
+            IpcRequest::AddPairedClient { client } => {
+                match self.add_paired_client(client).await {
+                    Ok(()) => send_frame(&mut write_half, &IpcResponse::Ok {
+                        message: "Paired client added".to_string(),
+                    }).await?,
+                    Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
+                }
+            }
+            IpcRequest::UnpairClient { id } => {
+                match self.unpair_client(id.as_deref()).await {
+                    Ok(n) => send_frame(&mut write_half, &IpcResponse::Ok {
+                        message: format!("Unpaired {n} device(s)"),
+                    }).await?,
                     Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
                 }
             }

@@ -1,0 +1,351 @@
+use crate::daemon::DaemonEngine;
+use anyhow::{Context, Result};
+use futures_util::{SinkExt, StreamExt};
+use odin_core::policy::RelayConfig;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
+use tokio_tungstenite::tungstenite::Message;
+use tracing::{info, warn};
+
+const PROTOCOL_VERSION: &str = "2024-11-05";
+
+#[derive(Debug, Deserialize)]
+pub struct PairInitResponse {
+    pub device_id: String,
+    pub pairing_code: String,
+    pub expires_in: u64,
+    pub pair_url: String,
+    pub mcp_url: String,
+}
+
+/// Calls `POST <relay_url>/api/pair/init` to mint a 2-minute single-use pairing code.
+pub async fn init_pairing(relay_url: &str, device_id: &str, device_token: &str) -> Result<PairInitResponse> {
+    let base = relay_url.trim_end_matches('/');
+    let endpoint = format!("{base}/api/pair/init");
+    let token_hash = odin_core::sha256_hex(device_token);
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()?;
+
+    let resp = client
+        .post(&endpoint)
+        .json(&json!({
+            "device_id": device_id,
+            "device_token_hash": token_hash
+        }))
+        .send()
+        .await
+        .with_context(|| format!("failed contacting Odin relay at {endpoint}"))?;
+
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("relay returned {status}: {body}");
+    }
+
+    resp.json::<PairInitResponse>()
+        .await
+        .context("invalid JSON response from Odin relay")
+}
+
+/// Notifies the Cloudflare relay to immediately delete a revoked paired client (or all clients).
+pub async fn notify_relay_revoke(config: &RelayConfig, client_id: Option<&str>) {
+    let base = config.relay_url.trim_end_matches('/');
+    let endpoint = format!("{base}/api/client/revoke");
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+    else {
+        return;
+    };
+
+    let _ = client
+        .post(&endpoint)
+        .bearer_auth(&config.device_token)
+        .json(&json!({
+            "device_id": config.device_id,
+            "client_id": client_id
+        }))
+        .send()
+        .await;
+}
+
+/// Background outbound-only TLS WebSocket loop running inside `odin daemon`.
+/// Automatically connects whenever `state.relay` is configured and reconnects cleanly
+/// after sleep/wake or network drops.
+pub async fn run_relay_loop(
+    engine: Arc<DaemonEngine>,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) {
+    let mut backoff_secs = 2u64;
+
+    loop {
+        if *shutdown_rx.borrow() {
+            break;
+        }
+
+        let Some(cfg) = engine.relay_config().await else {
+            engine.set_relay_connected(false);
+            tokio::select! {
+                _ = engine.relay_notify.notified() => {
+                    backoff_secs = 2;
+                    continue;
+                }
+                _ = shutdown_rx.changed() => break,
+            }
+        };
+
+        match connect_and_pump(engine.clone(), &cfg, &mut shutdown_rx).await {
+            Ok(()) => {
+                backoff_secs = 2;
+            }
+            Err(e) => {
+                warn!("Odin relay connection dropped: {e}; retrying in {backoff_secs}s");
+                engine.set_relay_connected(false);
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(backoff_secs)) => {}
+                    _ = engine.relay_notify.notified() => {
+                        backoff_secs = 2;
+                        continue;
+                    }
+                    _ = shutdown_rx.changed() => break,
+                }
+                backoff_secs = (backoff_secs * 2).min(30);
+            }
+        }
+    }
+
+    engine.set_relay_connected(false);
+}
+
+fn to_ws_url(relay_url: &str, device_id: &str) -> Result<String> {
+    let trimmed = relay_url.trim_end_matches('/');
+    let ws_base = if let Some(rest) = trimmed.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else if trimmed.starts_with("wss://") || trimmed.starts_with("ws://") {
+        trimmed.to_string()
+    } else {
+        format!("wss://{trimmed}")
+    };
+    Ok(format!("{ws_base}/ws/device?device_id={device_id}"))
+}
+
+async fn connect_and_pump(
+    engine: Arc<DaemonEngine>,
+    cfg: &RelayConfig,
+    shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
+    let ws_url = to_ws_url(&cfg.relay_url, &cfg.device_id)?;
+    let mut request = ws_url.into_client_request()?;
+    let auth_val = HeaderValue::from_str(&format!("Bearer {}", cfg.device_token))?;
+    request.headers_mut().insert("Authorization", auth_val);
+
+    let (ws_stream, _) = tokio_tungstenite::connect_async(request)
+        .await
+        .with_context(|| format!("WebSocket connect failed to {}", cfg.relay_url))?;
+
+    info!("Connected outbound to Odin relay {}", cfg.relay_url);
+    engine.set_relay_connected(true);
+
+    let (mut ws_write, mut ws_read) = ws_stream.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
+
+    // Outbound writer + keepalive ping task
+    let writer_task = tokio::spawn(async move {
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
+        loop {
+            tokio::select! {
+                Some(msg) = out_rx.recv() => {
+                    if ws_write.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                }
+                _ = ping_interval.tick() => {
+                    if ws_write.send(Message::Text(r#"{"type":"ping"}"#.into())).await.is_err() {
+                        break;
+                    }
+                }
+                else => break,
+            }
+        }
+    });
+
+    loop {
+        tokio::select! {
+            frame = ws_read.next() => {
+                match frame {
+                    Some(Ok(Message::Text(text))) => {
+                        let eng = engine.clone();
+                        let tx = out_tx.clone();
+                        tokio::spawn(async move {
+                            handle_relay_frame(eng, text.to_string(), tx).await;
+                        });
+                    }
+                    Some(Ok(Message::Ping(_))) | Some(Ok(Message::Pong(_))) => {}
+                    Some(Ok(Message::Close(_))) | None => {
+                        break;
+                    }
+                    Some(Err(e)) => {
+                        writer_task.abort();
+                        return Err(e.into());
+                    }
+                    _ => {}
+                }
+            }
+            _ = engine.relay_notify.notified() => {
+                // Relay configuration changed; reconnect cleanly
+                break;
+            }
+            _ = shutdown_rx.changed() => {
+                if *shutdown_rx.borrow() {
+                    break;
+                }
+            }
+        }
+    }
+
+    writer_task.abort();
+    engine.set_relay_connected(false);
+    Ok(())
+}
+
+async fn handle_relay_frame(engine: Arc<DaemonEngine>, text: String, out_tx: mpsc::Sender<String>) {
+    let Ok(msg) = serde_json::from_str::<Value>(&text) else {
+        return;
+    };
+    let msg_type = msg.get("type").and_then(Value::as_str).unwrap_or("");
+    let req_id = msg.get("req_id").and_then(Value::as_str).unwrap_or("").to_string();
+
+    match msg_type {
+        "pong" => {}
+
+        "pair_request" => {
+            let pairing_code = msg
+                .get("pairing_code")
+                .and_then(Value::as_str)
+                .unwrap_or("UNKNOWN");
+            let client_name = msg
+                .get("client_name")
+                .and_then(Value::as_str)
+                .unwrap_or("Remote AI Client");
+
+            let reply = match engine.approve_remote_pairing(client_name, pairing_code).await {
+                Ok((client_id, client_token, token_hash)) => json!({
+                    "type": "pair_response",
+                    "req_id": req_id,
+                    "approved": true,
+                    "client_id": client_id,
+                    "client_token": client_token,
+                    "token_hash": token_hash,
+                }),
+                Err(reason) => json!({
+                    "type": "pair_response",
+                    "req_id": req_id,
+                    "approved": false,
+                    "reason": reason,
+                }),
+            };
+            let _ = out_tx.send(reply.to_string()).await;
+        }
+
+        "mcp_request" => {
+            let client_id = msg.get("client_id").and_then(Value::as_str).unwrap_or("");
+            let token_hash = msg.get("token_hash").and_then(Value::as_str).unwrap_or("");
+            let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
+            let rpc_id = rpc.get("id").cloned().unwrap_or(Value::Null);
+
+            // Local zero-trust verification: even if relay forwarded a call, revoked devices are blocked immediately
+            if !engine.verify_paired_client(client_id, token_hash).await {
+                let err_resp = json!({
+                    "type": "mcp_response",
+                    "req_id": req_id,
+                    "rpc_response": {
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "error": {
+                            "code": -32001,
+                            "message": "Client pairing was revoked on Odin desktop"
+                        }
+                    }
+                });
+                let _ = out_tx.send(err_resp.to_string()).await;
+                return;
+            }
+
+            let rpc_response = dispatch_remote_mcp(&engine, rpc).await;
+            let reply = json!({
+                "type": "mcp_response",
+                "req_id": req_id,
+                "rpc_response": rpc_response,
+            });
+            let _ = out_tx.send(reply.to_string()).await;
+        }
+
+        _ => {}
+    }
+}
+
+async fn dispatch_remote_mcp(engine: &DaemonEngine, rpc: Value) -> Value {
+    let id = rpc.get("id").cloned().unwrap_or(Value::Null);
+    let method = rpc.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = rpc.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": {
+                    "name": "odin",
+                    "version": env!("CARGO_PKG_VERSION")
+                },
+                "instructions": "Odin protects the user's device with a Focused Folder, Time-Based Leases, Vault protection, Secret Leak Shield, Auto-Undo Snapshots, and Ask-First floating cards. Call `odin_status` first."
+            }
+        }),
+        "ping" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "tools": odin_mcp::tool_definitions() }
+        }),
+        "tools/call" => {
+            let tool = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let (content, is_error) = engine.execute_tool_remote(&tool, arguments).await;
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{ "type": "text", "text": content }],
+                    "isError": is_error
+                }
+            })
+        }
+        other => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {
+                "code": -32601,
+                "message": format!("Method not found: {other}")
+            }
+        }),
+    }
+}

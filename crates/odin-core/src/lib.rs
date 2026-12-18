@@ -88,3 +88,25 @@ pub fn snapshots_dir() -> Result<PathBuf> {
 pub fn audit_log_path() -> Result<PathBuf> {
     Ok(data_dir()?.join("audit.jsonl"))
 }
+
+/// Computes lowercase hex SHA-256 of a string (used to store paired client token hashes safely).
+pub fn sha256_hex(input: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+/// Generates a 256-bit high-entropy bearer token (`odin_<64-hex>`).
+pub fn generate_bearer_token() -> String {
+    format!(
+        "odin_{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}

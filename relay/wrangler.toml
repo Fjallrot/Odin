@@ -1,0 +1,21 @@
+name = "odin-relay"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+# Attach your custom subdomain in Cloudflare Dashboard or uncomment below:
+# routes = [
+#   { pattern = "relay.odin.fjallrot.com", custom_domain = true }
+# ]
+
+[[durable_objects.bindings]]
+name = "ODIN_ROOMS"
+class_name = "OdinDeviceRoom"
+
+[[durable_objects.bindings]]
+name = "PAIR_CODES"
+class_name = "OdinPairIndex"
+
+# SQLite-backed Durable Objects run on the Cloudflare Workers Free plan
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["OdinDeviceRoom", "OdinPairIndex"]

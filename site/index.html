@@ -453,6 +453,7 @@
         <button class="tab" onclick="showTab('claude', this)">Claude Desktop</button>
         <button class="tab" onclick="showTab('cursor', this)">Cursor</button>
         <button class="tab" onclick="showTab('codex', this)">OpenAI Codex</button>
+        <button class="tab" onclick="showTab('chatgpt', this)">ChatGPT Web (Pair)</button>
       </div>
       <pre id="setup-code"></pre>
     </section>
@@ -493,7 +494,13 @@ odin install --claude`,
       cursor: `# Registers Odin in ~/.cursor/mcp.json:
 odin install --cursor`,
       codex: `# Adds [mcp_servers.odin] to ~/.codex/config.toml:
-odin install --codex`
+odin install --codex`,
+      chatgpt: `# 1. Mint a 2-minute pairing code (outbound-only TLS, zero open ports):
+odin pair --relay https://relay.odin.fjallrot.com
+
+# 2. Open https://relay.odin.fjallrot.com/pair, enter the code, and click
+#    "Approve Pairing" on the floating Odin card on your computer.
+# 3. Paste the returned MCP URL + Bearer Token into ChatGPT Developer Mode!`
     };
 
     function setOsInstall(os, el) {

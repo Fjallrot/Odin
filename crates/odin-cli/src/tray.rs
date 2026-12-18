@@ -17,6 +17,7 @@ enum TrayAction {
     ClearFocus,
     QuickLease(i64),
     RevokeLease(String),
+    UnpairClient(Option<String>),
     UndoSnapshot(String),
     ToggleAskDelete,
     ToggleAskShell,
@@ -191,6 +192,40 @@ impl OdinTrayApp {
         }
         let _ = menu.append(&undo_sub);
 
+        // Paired Remote Devices submenu
+        let paired_sub = Submenu::new(
+            format!("Paired Devices ({})", status.state.paired_clients.len()),
+            true,
+        );
+        let relay_status_label = match &status.state.relay {
+            Some(r) if status.relay_connected => format!("Relay: Connected ({})", r.relay_url),
+            Some(r) => format!("Relay: Reconnecting… ({})", r.relay_url),
+            None => "Relay: Offline (run `odin pair`)".to_string(),
+        };
+        let _ = paired_sub.append(&MenuItem::new(relay_status_label, false, None));
+        let _ = paired_sub.append(&PredefinedMenuItem::separator());
+        if status.state.paired_clients.is_empty() {
+            let _ = paired_sub.append(&MenuItem::new("No paired remote devices", false, None));
+        } else {
+            for client in &status.state.paired_clients {
+                let item = MenuItem::new(
+                    format!("Unpair: {} [{}]", client.name, client.id),
+                    true,
+                    None,
+                );
+                actions.insert(
+                    item.id().clone(),
+                    TrayAction::UnpairClient(Some(client.id.clone())),
+                );
+                let _ = paired_sub.append(&item);
+            }
+            let _ = paired_sub.append(&PredefinedMenuItem::separator());
+            let unpair_all = MenuItem::new("Unpair All Devices", true, None);
+            actions.insert(unpair_all.id().clone(), TrayAction::UnpairClient(None));
+            let _ = paired_sub.append(&unpair_all);
+        }
+        let _ = menu.append(&paired_sub);
+
         // Guardrails submenu
         let g = &status.state.guardrails;
         let guard_sub = Submenu::new("Guardrails", true);
@@ -280,6 +315,11 @@ impl OdinTrayApp {
             }
             TrayAction::RevokeLease(id) => {
                 let _ = self.rt_handle.block_on(self.engine.revoke_lease(&id));
+            }
+            TrayAction::UnpairClient(id) => {
+                let _ = self
+                    .rt_handle
+                    .block_on(self.engine.unpair_client(id.as_deref()));
             }
             TrayAction::UndoSnapshot(id) => {
                 let _ = self

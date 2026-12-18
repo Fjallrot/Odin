@@ -426,7 +426,9 @@ impl OdinCardApp {
 
     fn suggested_lease_scope(&self) -> LeaseScope {
         match self.request.action {
-            ActionKind::Read | ActionKind::List | ActionKind::Search => LeaseScope::ReadOnly,
+            ActionKind::Read | ActionKind::List | ActionKind::Search | ActionKind::Pair => {
+                LeaseScope::ReadOnly
+            }
             ActionKind::Write | ActionKind::Edit => LeaseScope::ReadWrite,
             ActionKind::Delete => LeaseScope::FullNoShell,
             ActionKind::Shell => LeaseScope::ShellOnly,
@@ -617,7 +619,26 @@ impl eframe::App for OdinCardApp {
                         ui.add_space(8.0);
 
                         // Primary action buttons
-                        if self.request.allow_redacted_option {
+                        if self.request.action == ActionKind::Pair {
+                            ui.horizontal(|ui| {
+                                if styled_button(ui, "Approve Pairing", p.accent, p.accent_fg) {
+                                    self.finish(ctx, ApprovalDecision::AllowOnce);
+                                }
+                                if styled_button(ui, "Deny", p.deny_bg, p.deny_fg) {
+                                    let note = self.deny_note.trim().to_string();
+                                    self.finish(
+                                        ctx,
+                                        ApprovalDecision::Deny {
+                                            reason: if note.is_empty() {
+                                                None
+                                            } else {
+                                                Some(note)
+                                            },
+                                        },
+                                    );
+                                }
+                            });
+                        } else if self.request.allow_redacted_option {
                             ui.horizontal(|ui| {
                                 if styled_button(ui, "Allow Redacted", p.accent, p.accent_fg) {
                                     self.finish(ctx, ApprovalDecision::AllowRedactedOnce);

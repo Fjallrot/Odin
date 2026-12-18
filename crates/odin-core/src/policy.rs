@@ -18,6 +18,7 @@ pub enum ActionKind {
     Edit,
     Delete,
     Shell,
+    Pair,
 }
 
 impl ActionKind {
@@ -30,6 +31,7 @@ impl ActionKind {
             ActionKind::Edit => "Edit file",
             ActionKind::Delete => "Delete file",
             ActionKind::Shell => "Run command",
+            ActionKind::Pair => "Pair remote device",
         }
     }
 
@@ -203,11 +205,44 @@ impl Default for Guardrails {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedClient {
+    pub id: String,
+    pub name: String,
+    /// SHA-256 hex digest of the client's bearer token (plaintext is never persisted).
+    pub token_hash: String,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub read_only: bool,
+}
+
+impl PairedClient {
+    pub fn is_active(&self, now: DateTime<Utc>) -> bool {
+        match self.expires_at {
+            Some(exp) => exp > now,
+            None => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RelayConfig {
+    pub relay_url: String,
+    pub device_id: String,
+    pub device_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyState {
     pub focused_folder: Option<PathBuf>,
     pub leases: Vec<Lease>,
     pub guardrails: Guardrails,
     pub paused: bool,
+    #[serde(default)]
+    pub relay: Option<RelayConfig>,
+    #[serde(default)]
+    pub paired_clients: Vec<PairedClient>,
 }
 
 impl Default for PolicyState {
@@ -217,6 +252,8 @@ impl Default for PolicyState {
             leases: Vec::new(),
             guardrails: Guardrails::default(),
             paused: false,
+            relay: None,
+            paired_clients: Vec::new(),
         }
     }
 }
@@ -247,9 +284,11 @@ impl PolicyState {
 
     pub fn prune_expired(&mut self) -> bool {
         let now = Utc::now();
-        let before = self.leases.len();
+        let before_leases = self.leases.len();
+        let before_clients = self.paired_clients.len();
         self.leases.retain(|l| l.is_active(now));
-        self.leases.len() != before
+        self.paired_clients.retain(|c| c.is_active(now));
+        self.leases.len() != before_leases || self.paired_clients.len() != before_clients
     }
 }
 
@@ -392,7 +431,7 @@ pub fn evaluate(
     let risk = match action {
         ActionKind::Read | ActionKind::List | ActionKind::Search => RiskLevel::Low,
         ActionKind::Write | ActionKind::Edit => RiskLevel::Medium,
-        ActionKind::Delete | ActionKind::Shell => RiskLevel::High,
+        ActionKind::Delete | ActionKind::Shell | ActionKind::Pair => RiskLevel::High,
     };
 
     let reason = if state.focused_folder.is_some() {
