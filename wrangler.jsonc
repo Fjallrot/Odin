@@ -1,0 +1,13 @@
+{
+  "name": "odin",
+  "compatibility_date": "2025-02-01",
+  "assets": {
+    "directory": "./site"
+  },
+  "routes": [
+    {
+      "pattern": "odin.fjallrot.com",
+      "custom_domain": true
+    }
+  ]
+}
