@@ -3,7 +3,7 @@
   "name": "io.github.Fjallrot/odin",
   "title": "Odin — Silent AI Desktop Guardian",
   "description": "Silent Rust AI desktop guardian with Focused Folders, Leases, Auto-Undo & Ask-First cards.",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "websiteUrl": "https://odin.fjallrot.com",
   "repository": {
     "url": "https://github.com/Fjallrot/Odin",

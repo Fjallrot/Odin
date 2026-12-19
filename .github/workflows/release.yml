@@ -9,77 +9,94 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            artifact: odin-darwin-arm64
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: odin-darwin-x86_64
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            artifact: odin-linux-x86_64
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: odin-windows-x86_64
-
-    runs-on: ${{ matrix.os }}
+  build-macos:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Build Apple Silicon (arm64) & Intel (x86_64)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      - name: Package macOS tarballs & .mcpb extension
+        run: |
+          mkdir -p dist
+          cp target/aarch64-apple-darwin/release/odin dist/odin
+          tar -czf dist/odin-darwin-arm64.tar.gz -C dist odin
+          cp target/x86_64-apple-darwin/release/odin dist/odin
+          tar -czf dist/odin-darwin-x86_64.tar.gz -C dist odin
+          rm -f dist/odin
+          bash scripts/build-mcpb.sh target/aarch64-apple-darwin/release/odin "$PWD/dist/odin-darwin-arm64.mcpb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odin-macos
+          path: |
+            dist/*.tar.gz
+            dist/*.mcpb
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
 
       - name: Install Linux tray/GUI dev libraries
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgl1-mesa-dev
 
-      - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
-
-      - name: Package Unix archive
-        if: runner.os != 'Windows'
+      - name: Build & package Linux x64
         run: |
+          cargo build --release --target x86_64-unknown-linux-gnu
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/odin dist/odin
-          tar -czf dist/${{ matrix.artifact }}.tar.gz -C dist odin
+          cp target/x86_64-unknown-linux-gnu/release/odin dist/odin
+          tar -czf dist/odin-linux-x86_64.tar.gz -C dist odin
 
-      - name: Package macOS Apple Silicon .mcpb extension
-        if: matrix.artifact == 'odin-darwin-arm64'
-        run: bash scripts/build-mcpb.sh target/${{ matrix.target }}/release/odin "$PWD/dist/odin-darwin-arm64.mcpb"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: odin-linux
+          path: dist/*.tar.gz
 
-      - name: Package Windows archive and .mcpb extension
-        if: runner.os == 'Windows'
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build & package Windows x64 + .mcpb extension
         shell: pwsh
         run: |
+          cargo build --release --target x86_64-pc-windows-msvc
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/odin.exe dist/odin.exe
-          Compress-Archive -Path dist/odin.exe -DestinationPath dist/${{ matrix.artifact }}.zip
+          Copy-Item target/x86_64-pc-windows-msvc/release/odin.exe dist/odin.exe
+          Compress-Archive -Path dist/odin.exe -DestinationPath dist/odin-windows-x86_64.zip -Force
           $stage = Join-Path $env:TEMP "odin-mcpb-win"
           New-Item -ItemType Directory -Force -Path (Join-Path $stage "bin") | Out-Null
           $manifest = (Get-Content plugin/mcpb/manifest.json -Raw) -replace "bin/odin", "bin/odin.exe"
           Set-Content -Path (Join-Path $stage "manifest.json") -Value $manifest
           Copy-Item plugin/antigravity/assets/logo.svg (Join-Path $stage "icon.svg")
-          Copy-Item target/${{ matrix.target }}/release/odin.exe (Join-Path $stage "bin/odin.exe")
+          Copy-Item target/x86_64-pc-windows-msvc/release/odin.exe (Join-Path $stage "bin/odin.exe")
           Compress-Archive -Path "$stage\*" -DestinationPath "dist/odin-windows-x86_64.zip-mcpb.zip" -Force
           Move-Item "dist/odin-windows-x86_64.zip-mcpb.zip" "dist/odin-windows-x86_64.mcpb" -Force
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: odin-windows
           path: |
-            dist/*.tar.gz
             dist/*.zip
             dist/*.mcpb
 
   release:
-    needs: build
+    needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4

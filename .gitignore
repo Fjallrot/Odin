@@ -6,6 +6,7 @@
 /dist/
 
 # Cloudflare Worker relay build/deps
+.wrangler/
 /relay/node_modules/
 /relay/.wrangler/
 

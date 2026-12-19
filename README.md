@@ -2,7 +2,9 @@
 
 > *His eyes were everywhere.*
 
-**Odin** is a lightweight, single-binary Rust MCP desktop guardian that runs silently in the background (zero terminal windows, no Dock icon) so AI assistants (Claude Desktop, Cursor, Antigravity, etc.) can help you build projects and edit files **safely**.
+![Odin Demo](assets/demo.gif)
+
+**Odin** is a lightweight, single-binary Rust MCP desktop guardian that runs silently in the background (zero terminal windows, no Dock icon) so AI assistants (Claude Desktop, Cursor, Antigravity, OpenAI Codex, ChatGPT, etc.) can help you build projects and edit files **safely**.
 
 ## Key Features
 

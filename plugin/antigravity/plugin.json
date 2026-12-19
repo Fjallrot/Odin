@@ -1,7 +1,7 @@
 {
   "name": "odin",
   "displayName": "Odin",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "description": "Silent desktop guardian MCP plugin with Focused Folders, Time-Based Leases, Secret Leak Shield, Auto-Undo, and native Floating Ask-First Cards.",
   "logo": "assets/logo.svg",
   "homepage": "https://odin.fjallrot.com",

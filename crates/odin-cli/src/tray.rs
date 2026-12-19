@@ -17,6 +17,7 @@ enum TrayAction {
     ClearFocus,
     QuickLease(i64),
     RevokeLease(String),
+    PairRemote,
     UnpairClient(Option<String>),
     UndoSnapshot(String),
     ToggleAskDelete,
@@ -49,6 +50,7 @@ pub fn run_tray_loop(
         rt_handle,
         tray_icon: None,
         action_map: HashMap::new(),
+        last_pair_code: None,
         last_revision: 0,
         last_refresh: Instant::now() - Duration::from_secs(60),
     };
@@ -62,6 +64,7 @@ struct OdinTrayApp {
     rt_handle: tokio::runtime::Handle,
     tray_icon: Option<TrayIcon>,
     action_map: HashMap<muda::MenuId, TrayAction>,
+    last_pair_code: Option<(String, Instant)>,
     last_revision: u64,
     last_refresh: Instant,
 }
@@ -197,10 +200,24 @@ impl OdinTrayApp {
             format!("Paired Devices ({})", status.state.paired_clients.len()),
             true,
         );
+        let pair_now = MenuItem::new("Pair Remote AI (ChatGPT)…", true, None);
+        actions.insert(pair_now.id().clone(), TrayAction::PairRemote);
+        let _ = paired_sub.append(&pair_now);
+
+        if let Some((code, created)) = &self.last_pair_code {
+            if created.elapsed() < Duration::from_secs(120) {
+                let _ = paired_sub.append(&MenuItem::new(
+                    format!("Code copied: {code} (valid 2m)"),
+                    false,
+                    None,
+                ));
+            }
+        }
+
         let relay_status_label = match &status.state.relay {
             Some(r) if status.relay_connected => format!("Relay: Connected ({})", r.relay_url),
             Some(r) => format!("Relay: Reconnecting… ({})", r.relay_url),
-            None => "Relay: Offline (run `odin pair`)".to_string(),
+            None => "Relay: Offline".to_string(),
         };
         let _ = paired_sub.append(&MenuItem::new(relay_status_label, false, None));
         let _ = paired_sub.append(&PredefinedMenuItem::separator());
@@ -315,6 +332,33 @@ impl OdinTrayApp {
             }
             TrayAction::RevokeLease(id) => {
                 let _ = self.rt_handle.block_on(self.engine.revoke_lease(&id));
+            }
+            TrayAction::PairRemote => {
+                let default_relay = "https://odin-relay.fjallrot.com".to_string();
+                let res = self.rt_handle.block_on(async {
+                    let existing = self.engine.relay_config().await;
+                    let cfg = match existing {
+                        Some(r) => r,
+                        None => odin_core::policy::RelayConfig {
+                            relay_url: default_relay,
+                            device_id: uuid::Uuid::new_v4().simple().to_string()[..16].to_string(),
+                            device_token: odin_core::generate_bearer_token(),
+                        },
+                    };
+                    let init = crate::relay::init_pairing(
+                        &cfg.relay_url,
+                        &cfg.device_id,
+                        &cfg.device_token,
+                    )
+                    .await?;
+                    self.engine.configure_relay(cfg).await?;
+                    Ok::<_, anyhow::Error>(init)
+                });
+                if let Ok(init) = res {
+                    copy_to_clipboard(&init.pairing_code);
+                    open_url_in_browser(&init.pair_url);
+                    self.last_pair_code = Some((init.pairing_code, Instant::now()));
+                }
             }
             TrayAction::UnpairClient(id) => {
                 let _ = self
@@ -443,4 +487,60 @@ fn build_odin_eye_icon() -> Result<Icon> {
     }
 
     Ok(Icon::from_rgba(rgba, size, size)?)
+}
+
+fn copy_to_clipboard(text: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        if let Ok(mut child) = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Write;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(mut child) = std::process::Command::new("clip")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = text;
+    }
+}
+
+fn open_url_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
 }
