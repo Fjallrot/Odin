@@ -111,6 +111,42 @@ export default {
       });
     }
 
+    if (path === "/remote") {
+      return new Response(renderRemoteAppPage(origin), {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+      });
+    }
+
+    if (path === "/remote-manifest.json") {
+      return jsonResponse({
+        name: "Odin Remote",
+        short_name: "Odin",
+        description: "Approve AI actions, pause Odin, or undo edits from your phone",
+        start_url: "/remote",
+        scope: "/",
+        display: "standalone",
+        background_color: "#111216",
+        theme_color: "#111216",
+        icons: [
+          {
+            src: "/icon.svg",
+            sizes: "any",
+            type: "image/svg+xml",
+            purpose: "any maskable",
+          },
+        ],
+      });
+    }
+
+    if (path === "/icon.svg") {
+      return new Response(ODIN_ICON_SVG, {
+        headers: {
+          "Content-Type": "image/svg+xml; charset=utf-8",
+          "Cache-Control": "public, max-age=86400",
+        },
+      });
+    }
+
     if (path === "/healthz") {
       return jsonResponse({ ok: true, service: "odin-relay" });
     }
@@ -447,6 +483,7 @@ export default {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          device_id,
           pairing_code: rawCode,
           client_name: clientName,
           mcp_url: `${origin}/mcp/${device_id}`,
@@ -514,6 +551,14 @@ export default {
     const mcpMatch = path.match(/^\/mcp\/([a-zA-Z0-9_-]+)$/);
     if (mcpMatch) {
       const deviceId = mcpMatch[1];
+      const roomStub = env.ODIN_ROOMS.get(env.ODIN_ROOMS.idFromName(deviceId));
+      return roomStub.fetch(request);
+    }
+
+    // 6. Phone Remote Controller API (`POST /api/remote/<device_id>`)
+    const remoteMatch = path.match(/^\/api\/remote\/([a-zA-Z0-9_-]+)$/);
+    if (remoteMatch && request.method === "POST") {
+      const deviceId = remoteMatch[1];
       const roomStub = env.ODIN_ROOMS.get(env.ODIN_ROOMS.idFromName(deviceId));
       return roomStub.fetch(request);
     }
@@ -734,7 +779,8 @@ export class OdinDeviceRoom implements DurableObject {
     }
 
     if (url.pathname === "/claim-pair" && request.method === "POST") {
-      const { pairing_code, client_name, mcp_url } = (await request.json()) as {
+      const { device_id, pairing_code, client_name, mcp_url } = (await request.json()) as {
+        device_id?: string;
         pairing_code: string;
         client_name: string;
         mcp_url: string;
@@ -774,6 +820,7 @@ export class OdinDeviceRoom implements DurableObject {
 
         return jsonResponse({
           approved: true,
+          device_id: device_id || "",
           client_id: reply.client_id,
           client_token: reply.client_token,
           mcp_url,
@@ -798,6 +845,58 @@ export class OdinDeviceRoom implements DurableObject {
         await this.state.storage.delete(Array.from(list.keys()));
       }
       return jsonResponse({ ok: true });
+    }
+
+    if (url.pathname.startsWith("/api/remote/") && request.method === "POST") {
+      const token = bearerToken(request);
+      if (!token) {
+        return jsonResponse({ ok: false, error: "Missing Bearer token" }, 401);
+      }
+      const tokenHash = await sha256Hex(token);
+      const clients = await this.state.storage.list<{
+        client_id: string;
+        name: string;
+        token_hash: string;
+      }>({ prefix: "client:" });
+      let matchedClientId: string | null = null;
+      for (const rec of clients.values()) {
+        if (constantTimeEqual(rec.token_hash, tokenHash)) {
+          matchedClientId = rec.client_id;
+          break;
+        }
+      }
+      if (!matchedClientId) {
+        return jsonResponse(
+          { ok: false, revoked: true, error: "This phone remote was unpaired on your computer." },
+          401
+        );
+      }
+
+      const command = await request.json().catch(() => ({ action: "state" }));
+      const reqId = crypto.randomUUID();
+      try {
+        const reply = (await this.sendToDeviceAndWait(
+          reqId,
+          {
+            type: "remote_command",
+            req_id: reqId,
+            client_id: matchedClientId,
+            token_hash: tokenHash,
+            command,
+          },
+          15_000
+        )) as { payload?: unknown };
+        return jsonResponse(reply.payload ?? { ok: false, error: "Empty response from desktop" });
+      } catch (err) {
+        return jsonResponse(
+          {
+            ok: false,
+            offline: true,
+            error: err instanceof Error ? err.message : "Computer is currently offline",
+          },
+          503
+        );
+      }
     }
 
     if (url.pathname.startsWith("/mcp/")) {
@@ -1068,26 +1167,69 @@ function renderPairPage(origin: string, prefillCode: string): string {
 </head>
 <body>
   <div class="box">
-    <h1>◉ Pair Remote AI with Odin</h1>
+    <h1>◉ Pair with Odin</h1>
     ${qrBlock}
+    <div class="tip" style="border-color: var(--accent);">
+      <strong>On your phone?</strong><br>
+      Pair this phone as a live <strong>Odin Remote Controller</strong> to tap Allow / Deny, Pause AI, or Undo edits from anywhere.
+      <div style="margin-top:10px;">
+        <input id="computerLabel" value="My Computer" placeholder="Nickname (e.g. MacBook, Linux)" style="margin-bottom:8px;" />
+        <button id="phoneBtn" onclick="pairPhoneRemote()">Pair as Phone Remote Controller</button>
+      </div>
+      <div style="margin-top:8px; font-size:0.78rem; color:var(--muted);">
+        Already paired? <a href="/remote" style="color:var(--accent); font-weight:600;">Open Phone Remote →</a>
+      </div>
+    </div>
     <div class="tip">
       <strong>Using ChatGPT?</strong><br>
       In ChatGPT → <strong>Settings → Apps &amp; Connectors → Developer Mode → Create</strong>, paste:<br>
       <code>https://odin-relay.fjallrot.com/mcp</code><br>
       Select <strong>OAuth</strong> — ChatGPT will open the pairing screen automatically!
     </div>
-    <p>For manual Bearer-token MCP clients, enter your 2-minute key from <strong>Odin Menu Bar → Show Pairing Key &amp; QR</strong>:</p>
+    <p>Or pair a manual Bearer-token MCP client with your 2-minute key:</p>
     <label for="code">Pairing Key</label>
     <input id="code" value="${safeCode}" placeholder="ODIN-482-K9P" autocomplete="off" />
     <label for="name">Client Name</label>
     <input id="name" value="Remote MCP Client" />
-    <button id="btn" onclick="claim()">Request Pairing</button>
+    <button id="btn" class="btn-secondary" style="width:100%; padding:10px;" onclick="claim()">Pair Manual MCP Client</button>
     <div id="err" class="err"></div>
     <div id="out" class="out"></div>
   </div>
   <script>
     function copyKey(key) {
       if (navigator.clipboard) navigator.clipboard.writeText(key);
+    }
+    async function pairPhoneRemote() {
+      const btn = document.getElementById('phoneBtn');
+      const err = document.getElementById('err');
+      const code = document.getElementById('code').value.trim().toUpperCase();
+      const label = (document.getElementById('computerLabel').value || '').trim() || 'My Computer';
+      err.textContent = '';
+      if (!code) { err.textContent = 'Enter your ODIN-XXX-YYY pairing key first.'; return; }
+      btn.disabled = true; btn.textContent = 'Tap Approve on your computer…';
+      try {
+        const res = await fetch('/api/pair/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            pairing_code: code,
+            client_name: 'Phone Remote (' + label + ')'
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Pairing failed');
+        const deviceId = data.device_id || (data.mcp_url || '').split('/mcp/')[1] || '';
+        if (!deviceId || !data.client_token) throw new Error('Missing device credentials');
+        const list = JSON.parse(localStorage.getItem('odin_remote_devices') || '[]');
+        const filtered = list.filter((d) => d.device_id !== deviceId);
+        filtered.unshift({ device_id: deviceId, token: data.client_token, label });
+        localStorage.setItem('odin_remote_devices', JSON.stringify(filtered));
+        localStorage.setItem('odin_remote_active', deviceId);
+        window.location.href = '/remote';
+      } catch (e) {
+        err.textContent = e.message;
+        btn.disabled = false; btn.textContent = 'Pair as Phone Remote Controller';
+      }
     }
     async function claim() {
       const btn = document.getElementById('btn');
@@ -1114,9 +1256,463 @@ function renderPairPage(origin: string, prefillCode: string): string {
       } catch (e) {
         err.textContent = e.message;
       } finally {
-        btn.disabled = false; btn.textContent = 'Request Pairing';
+        btn.disabled = false; btn.textContent = 'Pair Manual MCP Client';
       }
     }
+  </script>
+</body>
+</html>`;
+}
+
+const ODIN_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="28" fill="#111216"/>
+  <path d="M18 64 C34 36, 94 36, 110 64 C94 92, 34 92, 18 64 Z" fill="none" stroke="#0a84ff" stroke-width="8" stroke-linejoin="round"/>
+  <circle cx="64" cy="64" r="18" fill="none" stroke="#f5f5f7" stroke-width="6"/>
+  <circle cx="64" cy="64" r="7" fill="#0a84ff"/>
+</svg>`;
+
+function renderRemoteAppPage(_origin: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Odin Remote" />
+  <meta name="theme-color" content="#111216" />
+  <link rel="manifest" href="/remote-manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <title>Odin Remote</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f5f7; --card: #ffffff; --surface: #ececf0;
+      --border: rgba(0,0,0,0.10); --text: #1c1c1e; --muted: #6e6e73;
+      --accent: #007aff; --green: #248a3d; --amber: #c96a00; --red: #d70015;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f1014; --card: #1a1c22; --surface: #23262f;
+        --border: rgba(255,255,255,0.10); --text: #f5f5f7; --muted: #8e8e93;
+        --accent: #0a84ff; --green: #30d158; --amber: #ff9f0a; --red: #ff453a;
+      }
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0; min-height: 100vh;
+      font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+      background: var(--bg); color: var(--text);
+      padding: calc(14px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));
+    }
+    .wrap { max-width: 520px; margin: 0 auto; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      margin-bottom: 14px;
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 1.08rem; }
+    .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+    .dot.online { background: var(--green); }
+    .dot.paused { background: var(--red); }
+    .dot.offline { background: var(--amber); }
+    .pill-row { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; margin-bottom: 12px; }
+    .pill {
+      flex: 0 0 auto; padding: 7px 13px; border-radius: 999px; font-size: 0.84rem; font-weight: 600;
+      border: 1px solid var(--border); background: var(--card); color: var(--text); cursor: pointer;
+    }
+    .pill.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+      padding: 16px; margin-bottom: 14px;
+    }
+    .card.urgent { border-color: var(--accent); border-width: 1.5px; }
+    .card.high { border-color: var(--red); border-width: 1.5px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .section-title {
+      font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.06em;
+      color: var(--muted); font-weight: 700; margin: 0 0 10px;
+    }
+    .badge {
+      display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 0.72rem;
+      font-weight: 700; letter-spacing: 0.04em; background: var(--surface); color: var(--text);
+    }
+    .badge.Low { color: var(--accent); }
+    .badge.Medium { color: var(--amber); }
+    .badge.High, .badge.Critical { color: var(--red); }
+    .meta { font-size: 0.84rem; color: var(--muted); line-height: 1.45; }
+    .mono {
+      font-family: ui-monospace, Menlo, monospace; font-size: 0.8rem;
+      background: var(--surface); padding: 9px 10px; border-radius: 10px;
+      margin: 10px 0; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
+      max-height: 160px; overflow-y: auto;
+    }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+    .actions-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    button {
+      border: none; border-radius: 11px; padding: 11px 12px; font-weight: 600;
+      font-size: 0.9rem; cursor: pointer; background: var(--surface); color: var(--text);
+    }
+    button.primary { background: var(--accent); color: #fff; }
+    button.danger { background: var(--red); color: #fff; }
+    button.ok { background: var(--green); color: #fff; }
+    button.small { padding: 7px 11px; font-size: 0.8rem; border-radius: 9px; }
+    button:disabled { opacity: 0.55; }
+    input {
+      width: 100%; padding: 11px 12px; border-radius: 10px; font-size: 0.95rem;
+      border: 1px solid var(--border); background: transparent; color: var(--text);
+      margin-bottom: 10px; font-family: ui-monospace, Menlo, monospace;
+    }
+    .list-item {
+      padding: 9px 0; border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .list-item:last-child { border-bottom: none; padding-bottom: 0; }
+    .toast {
+      position: fixed; left: 50%; transform: translateX(-50%);
+      bottom: calc(18px + env(safe-area-inset-bottom));
+      background: var(--text); color: var(--bg); padding: 9px 16px;
+      border-radius: 999px; font-size: 0.85rem; font-weight: 600; display: none; z-index: 20;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand">
+        <span id="statusDot" class="dot"></span>
+        <span>◉ Odin Remote</span>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <button class="small" id="soundBtn" onclick="toggleSound()">🔔 On</button>
+        <button class="small" onclick="openAddModal()">+ Pair</button>
+      </div>
+    </div>
+
+    <div id="deviceTabs" class="pill-row"></div>
+    <div id="app"></div>
+  </div>
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let devices = [];
+    let activeId = '';
+    let soundOn = localStorage.getItem('odin_remote_sound') !== 'off';
+    let seenRequestIds = new Set();
+    let pollTimer = null;
+    let showingPairForm = false;
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function showToast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      clearTimeout(t._timer);
+      t._timer = setTimeout(() => { t.style.display = 'none'; }, 2400);
+    }
+
+    function beepAlert() {
+      if (!soundOn) return;
+      if (navigator.vibrate) navigator.vibrate([70, 50, 70]);
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(660, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.12);
+        gain.gain.setValueAtTime(0.12, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.24);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.25);
+      } catch {}
+    }
+
+    function toggleSound() {
+      soundOn = !soundOn;
+      localStorage.setItem('odin_remote_sound', soundOn ? 'on' : 'off');
+      document.getElementById('soundBtn').textContent = soundOn ? '🔔 On' : '🔕 Off';
+    }
+
+    function loadDevices() {
+      try { devices = JSON.parse(localStorage.getItem('odin_remote_devices') || '[]'); }
+      catch { devices = []; }
+      activeId = localStorage.getItem('odin_remote_active') || (devices[0]?.device_id || '');
+      if (activeId && !devices.find((d) => d.device_id === activeId)) {
+        activeId = devices[0]?.device_id || '';
+      }
+      renderTabs();
+    }
+
+    function activeDevice() {
+      return devices.find((d) => d.device_id === activeId) || null;
+    }
+
+    function selectDevice(id) {
+      showingPairForm = false;
+      activeId = id;
+      localStorage.setItem('odin_remote_active', id);
+      seenRequestIds = new Set();
+      renderTabs();
+      pollOnce();
+    }
+
+    function removeDevice(id) {
+      devices = devices.filter((d) => d.device_id !== id);
+      localStorage.setItem('odin_remote_devices', JSON.stringify(devices));
+      loadDevices();
+      pollOnce();
+    }
+
+    function openAddModal() {
+      showingPairForm = true;
+      renderPairForm();
+    }
+
+    function renderTabs() {
+      const tabs = document.getElementById('deviceTabs');
+      if (!devices.length) { tabs.innerHTML = ''; return; }
+      tabs.innerHTML = devices.map((d) =>
+        '<button class="pill ' + (d.device_id === activeId && !showingPairForm ? 'active' : '') +
+        '" onclick="selectDevice(\\'' + esc(d.device_id) + '\\')">' + esc(d.label) + '</button>'
+      ).join('');
+    }
+
+    function renderPairForm() {
+      document.getElementById('statusDot').className = 'dot';
+      document.getElementById('app').innerHTML =
+        '<div class="card">' +
+          '<div class="section-title">Pair a Computer</div>' +
+          '<p class="meta" style="margin-top:0;">On your Mac, Windows, or Linux computer open <strong>Odin Menu Bar → Paired Devices → Show Pairing Key &amp; QR…</strong> (or run <code>odin pair</code>).</p>' +
+          '<input id="newCode" placeholder="ODIN-482-K9P" autocomplete="off" />' +
+          '<input id="newLabel" placeholder="Nickname (e.g. MacBook, Linux Server)" />' +
+          '<div class="actions">' +
+            '<button class="primary" id="pairSubmit" onclick="submitNewPair()">Pair Computer</button>' +
+            (devices.length ? '<button onclick="showingPairForm=false; renderTabs(); pollOnce();">Cancel</button>' : '<button onclick="window.location.href=\\'/pair\\'">Open /pair</button>') +
+          '</div>' +
+          '<div id="pairErr" class="meta" style="color:var(--red); margin-top:10px;"></div>' +
+        '</div>' +
+        '<div class="card">' +
+          '<div class="section-title">Tip: Install on Home Screen</div>' +
+          '<p class="meta" style="margin:0;">On iPhone tap <strong>Share → Add to Home Screen</strong>. On Android tap <strong>⋮ → Install app</strong> for instant 1-tap remote approvals.</p>' +
+        '</div>';
+    }
+
+    async function submitNewPair() {
+      const code = (document.getElementById('newCode').value || '').trim().toUpperCase();
+      const label = (document.getElementById('newLabel').value || '').trim() || 'My Computer';
+      const err = document.getElementById('pairErr');
+      const btn = document.getElementById('pairSubmit');
+      err.textContent = '';
+      if (!code) { err.textContent = 'Enter your ODIN-XXX-YYY pairing key.'; return; }
+      btn.disabled = true; btn.textContent = 'Approve on computer…';
+      try {
+        const res = await fetch('/api/pair/claim', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pairing_code: code, client_name: 'Phone Remote (' + label + ')' })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Pairing failed');
+        const deviceId = data.device_id || (data.mcp_url || '').split('/mcp/')[1] || '';
+        devices = devices.filter((d) => d.device_id !== deviceId);
+        devices.unshift({ device_id: deviceId, token: data.client_token, label });
+        localStorage.setItem('odin_remote_devices', JSON.stringify(devices));
+        showingPairForm = false;
+        selectDevice(deviceId);
+        showToast('Paired ' + label + '!');
+      } catch (e) {
+        err.textContent = e.message;
+        btn.disabled = false; btn.textContent = 'Pair Computer';
+      }
+    }
+
+    async function remoteCall(command) {
+      const dev = activeDevice();
+      if (!dev) return null;
+      const res = await fetch('/api/remote/' + encodeURIComponent(dev.device_id), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ' + dev.token
+        },
+        body: JSON.stringify(command)
+      });
+      return res.json();
+    }
+
+    async function sendDecision(reqId, decision) {
+      const res = await remoteCall({ action: 'decide', request_id: reqId, decision });
+      if (res?.ok) {
+        showToast(decision === 'deny' ? 'Denied' : 'Approved!');
+      } else {
+        showToast(res?.error || 'Could not send decision');
+      }
+      pollOnce();
+    }
+
+    async function sendQuick(action, extra) {
+      const res = await remoteCall({ action, ...(extra || {}) });
+      if (res?.ok) {
+        showToast(res.message || (action === 'pause' ? 'All AI Paused' : action === 'resume' ? 'Odin Resumed' : 'Done'));
+      } else {
+        showToast(res?.error || 'Action failed');
+      }
+      pollOnce();
+    }
+
+    function renderState(dev, data) {
+      const dot = document.getElementById('statusDot');
+      if (!data || data.offline) {
+        dot.className = 'dot offline';
+        document.getElementById('app').innerHTML =
+          '<div class="card">' +
+            '<div class="row"><strong>' + esc(dev.label) + '</strong><span class="badge Medium">OFFLINE</span></div>' +
+            '<p class="meta" style="margin:10px 0 12px;">Your computer is asleep or Odin daemon is not connected right now. Retrying automatically…</p>' +
+            '<button class="small" onclick="removeDevice(\\'' + esc(dev.device_id) + '\\')">Remove From Phone</button>' +
+          '</div>';
+        return;
+      }
+      if (data.revoked) {
+        dot.className = 'dot paused';
+        document.getElementById('app').innerHTML =
+          '<div class="card high">' +
+            '<strong>Pairing Revoked</strong>' +
+            '<p class="meta">This phone was unpaired from <strong>' + esc(dev.label) + '</strong>.</p>' +
+            '<button class="primary" onclick="removeDevice(\\'' + esc(dev.device_id) + '\\')">Remove &amp; Re-Pair</button>' +
+          '</div>';
+        return;
+      }
+
+      dot.className = data.paused ? 'dot paused' : 'dot online';
+      const pending = Array.isArray(data.pending_approvals) ? data.pending_approvals : [];
+      for (const req of pending) {
+        if (!seenRequestIds.has(req.request_id)) {
+          seenRequestIds.add(req.request_id);
+          beepAlert();
+        }
+      }
+
+      let html = '';
+
+      // 1. Pending Ask-First Approvals
+      if (pending.length) {
+        for (const req of pending) {
+          const isHigh = req.risk === 'High' || req.risk === 'Critical';
+          const isPair = req.action === 'Pair';
+          const preview = req.command ? '$ ' + req.command : (req.preview || '');
+          html +=
+            '<div class="card ' + (isHigh ? 'high' : 'urgent') + '">' +
+              '<div class="row">' +
+                '<span class="section-title" style="margin:0;">Approval Needed</span>' +
+                '<span class="badge ' + esc(req.risk) + '">' + esc(req.risk).toUpperCase() + '</span>' +
+              '</div>' +
+              '<div style="font-weight:700; font-size:1rem; margin:8px 0 4px;">' + esc(req.title) + '</div>' +
+              '<div class="meta">' + esc(req.reason) + '</div>' +
+              '<div class="mono">' + esc(req.target_path) + (preview ? '\\n\\n' + esc(preview) : '') + '</div>' +
+              '<div class="actions">' +
+                '<button class="ok" onclick="sendDecision(\\'' + esc(req.request_id) + '\\', \\'allow_once\\')">' + (isPair ? 'Approve Pairing' : 'Allow Once') + '</button>' +
+                '<button class="danger" onclick="sendDecision(\\'' + esc(req.request_id) + '\\', \\'deny\\')">Deny</button>' +
+                (!isPair ? '<button class="primary" onclick="sendDecision(\\'' + esc(req.request_id) + '\\', \\'lease_15m\\')">Lease 15m</button>' : '') +
+                (req.allow_redacted_option ? '<button onclick="sendDecision(\\'' + esc(req.request_id) + '\\', \\'allow_redacted\\')">Send Redacted</button>' : (!isPair ? '<button onclick="sendDecision(\\'' + esc(req.request_id) + '\\', \\'focus_folder\\')">Focus Folder</button>' : '')) +
+              '</div>' +
+            '</div>';
+        }
+      } else {
+        html +=
+          '<div class="card">' +
+            '<div class="row">' +
+              '<strong>' + esc(dev.label) + '</strong>' +
+              '<span class="badge ' + (data.paused ? 'Critical' : 'Low') + '">' + (data.paused ? 'PAUSED' : 'WATCHING') + '</span>' +
+            '</div>' +
+            '<p class="meta" style="margin:8px 0 0;">' +
+              (data.focused_folder ? 'Focused Folder: <code>' + esc(data.focused_folder) + '</code>' : 'No Focused Folder (Ask-First everywhere)') +
+              ' · ' + (data.leases?.length || 0) + ' active lease(s) · Odin v' + esc(data.version) +
+            '</p>' +
+          '</div>';
+      }
+
+      // 2. Quick Controls
+      html +=
+        '<div class="card">' +
+          '<div class="section-title">Quick Controls</div>' +
+          '<div class="actions-3">' +
+            (data.paused
+              ? '<button class="ok" onclick="sendQuick(\\'resume\\')">Resume AI</button>'
+              : '<button class="danger" onclick="sendQuick(\\'pause\\')">Pause AI</button>') +
+            '<button onclick="sendQuick(\\'undo\\')">Undo Last</button>' +
+            '<button onclick="sendQuick(\\'revoke_all\\')">Revoke All</button>' +
+          '</div>' +
+        '</div>';
+
+      // 3. Recent Snapshots (1-Tap Undo)
+      if (data.recent_snapshots?.length) {
+        html += '<div class="card"><div class="section-title">Undo Recent AI Changes</div>';
+        for (const s of data.recent_snapshots.slice(0, 5)) {
+          const fname = (s.path || '').split('/').pop() || s.path;
+          html +=
+            '<div class="list-item">' +
+              '<div><div style="font-weight:600; font-size:0.88rem;">' + esc(fname) + '</div>' +
+              '<div class="meta" style="font-size:0.76rem;">' + esc(s.action) + ' · ' + esc(s.id) + '</div></div>' +
+              '<button class="small" onclick="sendQuick(\\'undo\\', { id: \\'' + esc(s.id) + '\\' })">Undo</button>' +
+            '</div>';
+        }
+        html += '</div>';
+      }
+
+      // 4. Recent Activity
+      if (data.recent_activity?.length) {
+        html += '<div class="card"><div class="section-title">Recent AI Activity</div>';
+        for (const a of data.recent_activity.slice(0, 8)) {
+          const t = (a.target || '').split('/').pop() || a.target;
+          html +=
+            '<div class="list-item">' +
+              '<div style="min-width:0;"><div style="font-weight:600; font-size:0.85rem;">' + esc(a.tool) + ' · ' + esc(t) + '</div>' +
+              '<div class="meta" style="font-size:0.76rem;">' + esc(a.detail) + '</div></div>' +
+              '<span class="badge">' + esc(a.outcome) + '</span>' +
+            '</div>';
+        }
+        html += '</div>';
+      }
+
+      html +=
+        '<div style="text-align:center; margin-top:8px;">' +
+          '<button class="small" onclick="removeDevice(\\'' + esc(dev.device_id) + '\\')">Forget ' + esc(dev.label) + ' on This Phone</button>' +
+        '</div>';
+
+      document.getElementById('app').innerHTML = html;
+    }
+
+    async function pollOnce() {
+      if (showingPairForm) return;
+      const dev = activeDevice();
+      if (!dev) { renderPairForm(); return; }
+      try {
+        const data = await remoteCall({ action: 'state' });
+        renderState(dev, data);
+      } catch {
+        renderState(dev, { offline: true });
+      }
+    }
+
+    function startPolling() {
+      clearInterval(pollTimer);
+      pollTimer = setInterval(() => {
+        if (!document.hidden) pollOnce();
+      }, 1500);
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) pollOnce();
+    });
+
+    document.getElementById('soundBtn').textContent = soundOn ? '🔔 On' : '🔕 Off';
+    loadDevices();
+    pollOnce();
+    startPolling();
   </script>
 </body>
 </html>`;

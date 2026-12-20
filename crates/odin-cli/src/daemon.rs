@@ -252,6 +252,36 @@ impl DaemonEngine {
         }
     }
 
+    pub async fn pending_approvals(&self) -> Vec<ApprovalRequest> {
+        let mut list: Vec<ApprovalRequest> = self
+            .pending
+            .lock()
+            .await
+            .values()
+            .map(|e| e.request.clone())
+            .collect();
+        list.sort_by_key(|r| r.created_at);
+        list
+    }
+
+    pub async fn submit_approval_decision(
+        &self,
+        request_id: &str,
+        decision: ApprovalDecision,
+    ) -> bool {
+        let mut pending = self.pending.lock().await;
+        if let Some(mut entry) = pending.remove(request_id) {
+            if let Some(tx) = entry.responder.take() {
+                let _ = tx.send(decision);
+            }
+            drop(pending);
+            self.bump_revision();
+            true
+        } else {
+            false
+        }
+    }
+
     pub async fn execute_tool_remote(&self, tool: &str, arguments: Value) -> (String, bool) {
         let mut sink = tokio::io::sink();
         self.execute_tool(tool, arguments, &mut sink).await
@@ -725,13 +755,7 @@ impl DaemonEngine {
                 }
             }
             IpcRequest::ListPendingApprovals => {
-                let requests: Vec<ApprovalRequest> = self
-                    .pending
-                    .lock()
-                    .await
-                    .values()
-                    .map(|e| e.request.clone())
-                    .collect();
+                let requests = self.pending_approvals().await;
                 send_frame(&mut write_half, &IpcResponse::PendingList { requests }).await?;
             }
             IpcRequest::GetPendingApproval { request_id } => {
@@ -755,13 +779,7 @@ impl DaemonEngine {
                 }
             }
             IpcRequest::SubmitDecision { request_id, decision } => {
-                let mut pending = self.pending.lock().await;
-                if let Some(mut entry) = pending.remove(&request_id) {
-                    if let Some(tx) = entry.responder.take() {
-                        let _ = tx.send(decision);
-                    }
-                    drop(pending);
-                    self.bump_revision();
+                if self.submit_approval_decision(&request_id, decision).await {
                     send_frame(&mut write_half, &IpcResponse::DecisionAccepted).await?;
                 } else {
                     send_frame(

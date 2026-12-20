@@ -4,6 +4,7 @@ use odin_core::ipc::{ApprovalDecision, IpcRequest, IpcResponse};
 use odin_core::policy::{ActionKind, ApprovalRequest, LeaseScope, RiskLevel};
 use odin_core::transport;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 const CARD_WIDTH: f32 = 388.0;
@@ -267,8 +268,9 @@ fn detect_initial_dark_mode() -> bool {
 /// of the screen, styled to match the user's platform theme and accent color.
 pub fn run_floating_card(socket_path: &Path, request_id: &str) -> Result<()> {
     let req = fetch_pending_approval(socket_path, request_id)?;
-    let decision = show_card_window(req)?;
-    submit_decision(socket_path, request_id, decision)?;
+    if let Some(decision) = show_card_window(req, Some(socket_path.to_path_buf()))? {
+        submit_decision(socket_path, request_id, decision)?;
+    }
     Ok(())
 }
 
@@ -289,7 +291,9 @@ pub fn run_demo_card() -> Result<ApprovalDecision> {
         allow_redacted_option: false,
         created_at: chrono::Utc::now(),
     };
-    show_card_window(demo)
+    Ok(show_card_window(demo, None)?.unwrap_or(ApprovalDecision::Deny {
+        reason: Some("Dismissed by user".to_string()),
+    }))
 }
 
 fn fetch_pending_approval(socket_path: &Path, request_id: &str) -> Result<ApprovalRequest> {
@@ -318,12 +322,19 @@ fn submit_decision(
     Ok(())
 }
 
-fn show_card_window(request: ApprovalRequest) -> Result<ApprovalDecision> {
+fn show_card_window(
+    request: ApprovalRequest,
+    watch_socket: Option<PathBuf>,
+) -> Result<Option<ApprovalDecision>> {
     let has_preview = request.preview.is_some() || request.command.is_some();
     let height = if has_preview { 326.0 } else { 228.0 };
 
     let chosen: Arc<Mutex<Option<ApprovalDecision>>> = Arc::new(Mutex::new(None));
     let chosen_clone = chosen.clone();
+    let resolved_externally = Arc::new(AtomicBool::new(false));
+    let resolved_clone = resolved_externally.clone();
+    let watcher_alive = Arc::new(AtomicBool::new(true));
+    let watcher_alive_clone = watcher_alive.clone();
     let initial_dark = detect_initial_dark_mode();
     let system_accent = SystemAccent::detect();
 
@@ -363,6 +374,27 @@ fn show_card_window(request: ApprovalRequest) -> Result<ApprovalDecision> {
             };
             let palette = PlatformPalette::from_mode(dark, system_accent);
             configure_theme(&cc.egui_ctx, palette);
+
+            if let Some(sock) = watch_socket {
+                let req_id = request.request_id.clone();
+                let flag = resolved_clone.clone();
+                let alive = watcher_alive_clone.clone();
+                let repaint_ctx = cc.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    while alive.load(Ordering::Relaxed) {
+                        std::thread::sleep(std::time::Duration::from_millis(1200));
+                        if !alive.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        if fetch_pending_approval(&sock, &req_id).is_err() {
+                            flag.store(true, Ordering::Relaxed);
+                            repaint_ctx.request_repaint();
+                            break;
+                        }
+                    }
+                });
+            }
+
             Ok(Box::new(OdinCardApp {
                 selected_folder: request.suggested_folder.clone(),
                 request,
@@ -371,10 +403,17 @@ fn show_card_window(request: ApprovalRequest) -> Result<ApprovalDecision> {
                 system_accent,
                 current_dark: dark,
                 chosen: chosen_clone,
+                resolved_externally: resolved_clone,
             }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("failed to launch Odin floating card: {e}"))?;
+
+    watcher_alive.store(false, Ordering::Relaxed);
+
+    if resolved_externally.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
 
     let result = chosen
         .lock()
@@ -384,7 +423,7 @@ fn show_card_window(request: ApprovalRequest) -> Result<ApprovalDecision> {
             reason: Some("Dismissed by user".to_string()),
         });
 
-    Ok(result)
+    Ok(Some(result))
 }
 
 fn configure_theme(ctx: &egui::Context, p: PlatformPalette) {
@@ -414,6 +453,7 @@ struct OdinCardApp {
     system_accent: SystemAccent,
     current_dark: bool,
     chosen: Arc<Mutex<Option<ApprovalDecision>>>,
+    resolved_externally: Arc<AtomicBool>,
 }
 
 impl OdinCardApp {
@@ -442,6 +482,11 @@ impl eframe::App for OdinCardApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.resolved_externally.load(Ordering::Relaxed) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
         // React immediately if the user toggles OS Light/Dark mode while the card is visible
         if let Some(sys_theme) = ctx.system_theme() {
             let is_dark = matches!(sys_theme, egui::Theme::Dark);

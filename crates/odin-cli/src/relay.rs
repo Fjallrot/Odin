@@ -424,7 +424,196 @@ async fn handle_relay_frame(engine: Arc<DaemonEngine>, text: String, out_tx: mps
             let _ = out_tx.send(reply.to_string()).await;
         }
 
+        "remote_command" => {
+            let client_id = msg.get("client_id").and_then(Value::as_str).unwrap_or("");
+            let token_hash = msg.get("token_hash").and_then(Value::as_str).unwrap_or("");
+
+            if !engine.verify_paired_client(client_id, token_hash).await {
+                let reply = json!({
+                    "type": "remote_response",
+                    "req_id": req_id,
+                    "payload": {
+                        "ok": false,
+                        "revoked": true,
+                        "error": "This phone remote was unpaired on your computer."
+                    }
+                });
+                let _ = out_tx.send(reply.to_string()).await;
+                return;
+            }
+
+            let command = msg.get("command").cloned().unwrap_or_else(|| json!({}));
+            let payload = dispatch_remote_control(&engine, command).await;
+            let reply = json!({
+                "type": "remote_response",
+                "req_id": req_id,
+                "payload": payload,
+            });
+            let _ = out_tx.send(reply.to_string()).await;
+        }
+
         _ => {}
+    }
+}
+
+async fn dispatch_remote_control(engine: &DaemonEngine, command: Value) -> Value {
+    let action = command.get("action").and_then(Value::as_str).unwrap_or("state");
+    match action {
+        "state" => match engine.status().await {
+            Ok(status) => {
+                let now = Utc::now();
+                let pending = engine.pending_approvals().await;
+                let leases: Vec<Value> = status
+                    .state
+                    .leases
+                    .iter()
+                    .map(|l| {
+                        json!({
+                            "id": l.id,
+                            "path": l.path_scope.display().to_string(),
+                            "scope": l.scope.label(),
+                            "remaining": l.remaining_label(now),
+                        })
+                    })
+                    .collect();
+                let activity: Vec<Value> = status
+                    .recent_activity
+                    .iter()
+                    .take(15)
+                    .map(|a| {
+                        json!({
+                            "timestamp": a.timestamp.to_rfc3339(),
+                            "tool": a.tool,
+                            "outcome": a.outcome,
+                            "target": a.target,
+                            "detail": a.detail,
+                        })
+                    })
+                    .collect();
+                let snapshots: Vec<Value> = status
+                    .recent_snapshots
+                    .iter()
+                    .take(8)
+                    .map(|s| {
+                        json!({
+                            "id": s.id,
+                            "action": s.action,
+                            "path": s.path.display().to_string(),
+                            "created_at": s.timestamp.to_rfc3339(),
+                        })
+                    })
+                    .collect();
+                json!({
+                    "ok": true,
+                    "version": status.version,
+                    "paused": status.state.paused,
+                    "focused_folder": status.state.focused_folder.map(|p| p.display().to_string()),
+                    "leases": leases,
+                    "pending_approvals": pending,
+                    "recent_activity": activity,
+                    "recent_snapshots": snapshots,
+                    "linked_devices": status.state.linked_devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>(),
+                })
+            }
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        },
+
+        "decide" => {
+            let request_id = command
+                .get("request_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let kind = command
+                .get("decision")
+                .and_then(Value::as_str)
+                .unwrap_or("deny");
+            let reason = command
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+
+            let pending_req = engine
+                .pending_approvals()
+                .await
+                .into_iter()
+                .find(|r| r.request_id == request_id);
+
+            let Some(req) = pending_req else {
+                return json!({
+                    "ok": false,
+                    "error": "Request already completed or expired."
+                });
+            };
+
+            let suggested_scope = match req.action {
+                odin_core::policy::ActionKind::Read
+                | odin_core::policy::ActionKind::List
+                | odin_core::policy::ActionKind::Search
+                | odin_core::policy::ActionKind::Pair => odin_core::policy::LeaseScope::ReadOnly,
+                odin_core::policy::ActionKind::Write | odin_core::policy::ActionKind::Edit => {
+                    odin_core::policy::LeaseScope::ReadWrite
+                }
+                odin_core::policy::ActionKind::Delete => odin_core::policy::LeaseScope::FullNoShell,
+                odin_core::policy::ActionKind::Shell => odin_core::policy::LeaseScope::ShellOnly,
+            };
+
+            let decision = match kind {
+                "allow_once" => odin_core::ipc::ApprovalDecision::AllowOnce,
+                "allow_redacted" => odin_core::ipc::ApprovalDecision::AllowRedactedOnce,
+                "lease_15m" => odin_core::ipc::ApprovalDecision::AllowLease {
+                    minutes: 15,
+                    scope: suggested_scope,
+                    folder: Some(req.suggested_folder.clone()),
+                },
+                "lease_60m" => odin_core::ipc::ApprovalDecision::AllowLease {
+                    minutes: 60,
+                    scope: suggested_scope,
+                    folder: Some(req.suggested_folder.clone()),
+                },
+                "focus_folder" => odin_core::ipc::ApprovalDecision::FocusFolder {
+                    path: req.suggested_folder.clone(),
+                },
+                _ => odin_core::ipc::ApprovalDecision::Deny {
+                    reason: Some(reason.unwrap_or_else(|| "Denied from Phone Remote".to_string())),
+                },
+            };
+
+            if engine.submit_approval_decision(request_id, decision).await {
+                json!({ "ok": true, "message": "Decision sent" })
+            } else {
+                json!({ "ok": false, "error": "Request already completed or expired." })
+            }
+        }
+
+        "pause" => match engine.set_paused(true).await {
+            Ok(()) => json!({ "ok": true, "paused": true }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        },
+
+        "resume" => match engine.set_paused(false).await {
+            Ok(()) => json!({ "ok": true, "paused": false }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        },
+
+        "revoke_all" => match engine.revoke_all().await {
+            Ok(()) => json!({ "ok": true, "message": "All leases and focus cleared" }),
+            Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        },
+
+        "undo" => {
+            let id = command.get("id").and_then(Value::as_str);
+            match engine.undo_snapshot(id).await {
+                Ok(rec) => json!({
+                    "ok": true,
+                    "message": format!("Restored {}", rec.path.display()),
+                    "id": rec.id
+                }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            }
+        }
+
+        other => json!({ "ok": false, "error": format!("Unknown remote action: {other}") }),
     }
 }
 
