@@ -315,10 +315,15 @@ pub async fn send_ipc_request(socket_path: &Path, request: &IpcRequest) -> Resul
 }
 
 pub fn tool_definitions() -> Vec<Value> {
+    let device_prop = json!({
+        "type": "string",
+        "description": "Optional linked device alias (e.g. 'linux', 'windows') added via `odin link`. Omit or use 'local' for this machine."
+    });
+
     vec![
         json!({
             "name": "odin_status",
-            "description": "Inspect Odin's current Focused Folder, active Time-Based Leases, and guardrail status so you stay politely inside the user's authorized workspace.",
+            "description": "Inspect Odin's current Focused Folder, active Time-Based Leases, linked devices, and guardrail status so you stay politely inside the user's authorized workspace.",
             "annotations": {
                 "title": "Check Odin Workspace Status",
                 "readOnlyHint": true,
@@ -328,13 +333,15 @@ pub fn tool_definitions() -> Vec<Value> {
             },
             "inputSchema": {
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "device": device_prop.clone()
+                },
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "read_file",
-            "description": "Read a text file on the user's device. Automatically protected by Odin's Focused Folder, Vault denylist, and Secret Leak Shield.",
+            "description": "Read a text file on the user's device (or a linked Odin device). Automatically protected by Odin's Focused Folder, Vault denylist, and Secret Leak Shield.",
             "annotations": {
                 "title": "Read Local File",
                 "readOnlyHint": true,
@@ -347,7 +354,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "path": { "type": "string", "description": "Absolute or Focused-Folder-relative file path" },
                     "start_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based start line" },
-                    "end_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based inclusive end line" }
+                    "end_line": { "type": "integer", "minimum": 1, "description": "Optional 1-based inclusive end line" },
+                    "device": device_prop.clone()
                 },
                 "required": ["path"]
             }
@@ -366,7 +374,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Target file path" },
-                    "content": { "type": "string", "description": "Full text content to write" }
+                    "content": { "type": "string", "description": "Full text content to write" },
+                    "device": device_prop.clone()
                 },
                 "required": ["path", "content"]
             }
@@ -387,7 +396,8 @@ pub fn tool_definitions() -> Vec<Value> {
                     "path": { "type": "string", "description": "Target file path" },
                     "old_text": { "type": "string", "description": "Exact existing text to replace" },
                     "new_text": { "type": "string", "description": "Replacement text" },
-                    "replace_all": { "type": "boolean", "description": "Replace every occurrence (default false)" }
+                    "replace_all": { "type": "boolean", "description": "Replace every occurrence (default false)" },
+                    "device": device_prop.clone()
                 },
                 "required": ["path", "old_text", "new_text"]
             }
@@ -405,7 +415,8 @@ pub fn tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Path to file to delete" }
+                    "path": { "type": "string", "description": "Path to file to delete" },
+                    "device": device_prop.clone()
                 },
                 "required": ["path"]
             }
@@ -424,7 +435,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Directory path (defaults to Focused Folder if omitted)" },
-                    "max_depth": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Recursion depth (default 2)" }
+                    "max_depth": { "type": "integer", "minimum": 1, "maximum": 4, "description": "Recursion depth (default 2)" },
+                    "device": device_prop.clone()
                 }
             }
         }),
@@ -443,7 +455,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "path": { "type": "string", "description": "Directory to search (defaults to Focused Folder if omitted)" },
                     "query": { "type": "string", "description": "Text or regex pattern" },
-                    "regex": { "type": "boolean", "description": "Treat query as regular expression (default false)" }
+                    "regex": { "type": "boolean", "description": "Treat query as regular expression (default false)" },
+                    "device": device_prop.clone()
                 },
                 "required": ["query"]
             }
@@ -463,7 +476,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "properties": {
                     "command": { "type": "string", "description": "Shell command to run" },
                     "cwd": { "type": "string", "description": "Working directory (defaults to Focused Folder)" },
-                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 120, "description": "Execution timeout in seconds (default 30)" }
+                    "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 120, "description": "Execution timeout in seconds (default 30)" },
+                    "device": device_prop
                 },
                 "required": ["command"]
             }

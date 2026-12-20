@@ -19,12 +19,14 @@ enum TrayAction {
     RevokeLease(String),
     PairRemote,
     UnpairClient(Option<String>),
+    UnlinkDevice(Option<String>),
     UndoSnapshot(String),
     ToggleAskDelete,
     ToggleAskShell,
     ToggleAskSensitive,
     ToggleSecretShield,
     ToggleSandboxShell,
+    ToggleSoundCues,
     TogglePause,
     RevokeAll,
     TestCard,
@@ -241,6 +243,18 @@ impl OdinTrayApp {
             actions.insert(unpair_all.id().clone(), TrayAction::UnpairClient(None));
             let _ = paired_sub.append(&unpair_all);
         }
+        if !status.state.linked_devices.is_empty() {
+            let _ = paired_sub.append(&PredefinedMenuItem::separator());
+            let _ = paired_sub.append(&MenuItem::new("Linked Outbound Devices:", false, None));
+            for dev in &status.state.linked_devices {
+                let item = MenuItem::new(format!("Unlink: {}", dev.name), true, None);
+                actions.insert(
+                    item.id().clone(),
+                    TrayAction::UnlinkDevice(Some(dev.name.clone())),
+                );
+                let _ = paired_sub.append(&item);
+            }
+        }
         let _ = menu.append(&paired_sub);
 
         // Guardrails submenu
@@ -261,7 +275,9 @@ impl OdinTrayApp {
         actions.insert(g_sec.id().clone(), TrayAction::ToggleSecretShield);
         let g_sb = CheckMenuItem::new("OS-Sandbox shell commands", true, g.sandbox_shell, None);
         actions.insert(g_sb.id().clone(), TrayAction::ToggleSandboxShell);
-        let _ = guard_sub.append_items(&[&g_del, &g_sh, &g_sens, &g_sec, &g_sb]);
+        let g_snd = CheckMenuItem::new("Subtle sound on Ask-First card", true, g.sound_cues, None);
+        actions.insert(g_snd.id().clone(), TrayAction::ToggleSoundCues);
+        let _ = guard_sub.append_items(&[&g_del, &g_sh, &g_sens, &g_sec, &g_sb, &g_snd]);
         let _ = menu.append(&guard_sub);
 
         let _ = menu.append(&PredefinedMenuItem::separator());
@@ -365,6 +381,11 @@ impl OdinTrayApp {
                     .rt_handle
                     .block_on(self.engine.unpair_client(id.as_deref()));
             }
+            TrayAction::UnlinkDevice(name) => {
+                let _ = self
+                    .rt_handle
+                    .block_on(self.engine.unlink_device(name.as_deref()));
+            }
             TrayAction::UndoSnapshot(id) => {
                 let _ = self
                     .rt_handle
@@ -374,7 +395,8 @@ impl OdinTrayApp {
             | TrayAction::ToggleAskShell
             | TrayAction::ToggleAskSensitive
             | TrayAction::ToggleSecretShield
-            | TrayAction::ToggleSandboxShell => {
+            | TrayAction::ToggleSandboxShell
+            | TrayAction::ToggleSoundCues => {
                 if let Ok(status) = self.rt_handle.block_on(self.engine.status()) {
                     let mut g = status.state.guardrails;
                     match action {
@@ -387,6 +409,7 @@ impl OdinTrayApp {
                             g.secret_leak_shield = !g.secret_leak_shield
                         }
                         TrayAction::ToggleSandboxShell => g.sandbox_shell = !g.sandbox_shell,
+                        TrayAction::ToggleSoundCues => g.sound_cues = !g.sound_cues,
                         _ => {}
                     }
                     let _ = self.rt_handle.block_on(self.engine.set_guardrails(g));

@@ -3,8 +3,8 @@ use chrono::Utc;
 use odin_core::ipc::{ActivityEntry, ApprovalDecision, DaemonStatus, IpcRequest, IpcResponse};
 use odin_core::path_guard::{safe_resolve, VaultStatus, classify_vault};
 use odin_core::policy::{
-    ActionKind, ApprovalRequest, Guardrails, Lease, LeaseScope, PairedClient, PolicyDecision,
-    PolicyState, RelayConfig, RiskLevel, evaluate, suggested_folder_for,
+    ActionKind, ApprovalRequest, Guardrails, Lease, LeaseScope, LinkedDevice, PairedClient,
+    PolicyDecision, PolicyState, RelayConfig, RiskLevel, evaluate, suggested_folder_for,
 };
 use odin_core::secrets;
 use odin_core::snapshots::SnapshotStore;
@@ -132,6 +132,41 @@ impl DaemonEngine {
             self.bump_revision();
         }
         Ok(removed)
+    }
+
+    pub async fn link_device(&self, device: LinkedDevice) -> Result<()> {
+        let mut st = self.state.lock().await;
+        st.linked_devices
+            .retain(|d| !d.name.eq_ignore_ascii_case(&device.name));
+        st.linked_devices.push(device);
+        st.save(&self.state_file)?;
+        self.bump_revision();
+        Ok(())
+    }
+
+    pub async fn unlink_device(&self, name: Option<&str>) -> Result<usize> {
+        let mut st = self.state.lock().await;
+        let before = st.linked_devices.len();
+        match name {
+            Some(target) => st
+                .linked_devices
+                .retain(|d| !d.name.eq_ignore_ascii_case(target)),
+            None => st.linked_devices.clear(),
+        }
+        let removed = before - st.linked_devices.len();
+        if removed > 0 {
+            st.save(&self.state_file)?;
+            self.bump_revision();
+        }
+        Ok(removed)
+    }
+
+    pub async fn find_linked_device(&self, name: &str) -> Option<LinkedDevice> {
+        let st = self.state.lock().await;
+        st.linked_devices
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(name))
+            .cloned()
     }
 
     pub async fn verify_paired_client(&self, client_id: &str, token_hash: &str) -> bool {
@@ -672,6 +707,33 @@ impl DaemonEngine {
                     Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
                 }
             }
+            IpcRequest::LinkDevice { device } => {
+                let alias = device.name.clone();
+                match self.link_device(device).await {
+                    Ok(()) => send_frame(&mut write_half, &IpcResponse::Ok {
+                        message: format!("Linked remote Odin device '{alias}'"),
+                    }).await?,
+                    Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
+                }
+            }
+            IpcRequest::UnlinkDevice { name } => {
+                match self.unlink_device(name.as_deref()).await {
+                    Ok(n) => send_frame(&mut write_half, &IpcResponse::Ok {
+                        message: format!("Unlinked {n} device(s)"),
+                    }).await?,
+                    Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
+                }
+            }
+            IpcRequest::ListPendingApprovals => {
+                let requests: Vec<ApprovalRequest> = self
+                    .pending
+                    .lock()
+                    .await
+                    .values()
+                    .map(|e| e.request.clone())
+                    .collect();
+                send_frame(&mut write_half, &IpcResponse::PendingList { requests }).await?;
+            }
             IpcRequest::GetPendingApproval { request_id } => {
                 let pending = self.pending.lock().await;
                 if let Some(entry) = pending.get(&request_id) {
@@ -740,6 +802,7 @@ impl DaemonEngine {
         let req_id = approval.request_id.clone();
         let (tx, mut rx) = oneshot::channel();
 
+        let risk_for_sound = approval.risk;
         {
             let mut pending = self.pending.lock().await;
             pending.insert(
@@ -751,6 +814,11 @@ impl DaemonEngine {
             );
         }
         self.bump_revision();
+
+        // Subtle optional OS sound cue when an Ask-First card pops up
+        if self.spawn_cards && self.state.lock().await.guardrails.sound_cues {
+            play_subtle_cue(risk_for_sound);
+        }
 
         // Spawn the compact floating card process (detached, zero terminal window)
         if self.spawn_cards {
@@ -941,6 +1009,34 @@ impl DaemonEngine {
         arguments: Value,
         writer: &mut W,
     ) -> (String, bool) {
+        // Multi-device routing (`device: "linux"` etc. linked via `odin link`)
+        if let Some(target_device) = arguments
+            .get("device")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case("local"))
+        {
+            let Some(peer) = self.find_linked_device(target_device).await else {
+                return (
+                    format!(
+                        "Unknown linked device '{target_device}'. Run `odin devices` to see linked devices or `odin link <CODE> --name {target_device}`."
+                    ),
+                    true,
+                );
+            };
+            let _ = send_frame(
+                writer,
+                &IpcResponse::Progress {
+                    message: format!("Routing `{tool}` to linked Odin device `{}`…", peer.name),
+                },
+            )
+            .await;
+            return match crate::relay::forward_tool_to_linked_device(&peer, tool, arguments).await {
+                Ok(res) => res,
+                Err(e) => (format!("Linked device '{}' error: {e}", peer.name), true),
+            };
+        }
+
         match tool {
             "odin_status" => {
                 let Ok(status) = self.status().await else {
@@ -972,17 +1068,30 @@ impl DaemonEngine {
                 } else {
                     leases.join("\n")
                 };
+                let linked: Vec<String> = status
+                    .state
+                    .linked_devices
+                    .iter()
+                    .map(|d| format!("- {} ({})", d.name, d.mcp_url))
+                    .collect();
+                let linked_str = if linked.is_empty() {
+                    "None".to_string()
+                } else {
+                    linked.join("\n")
+                };
                 let text = format!(
-                    "Odin v{}\nStatus: {}\nFocused Folder: {}\nActive Time-Based Leases:\n{}\nGuardrails: ask_on_delete={}, ask_on_shell={}, ask_on_sensitive_file={}, secret_leak_shield={}, sandbox_shell={}",
+                    "Odin v{}\nStatus: {}\nFocused Folder: {}\nActive Time-Based Leases:\n{}\nLinked Remote Devices (pass `device: \"<name>\"` on any tool):\n{}\nGuardrails: ask_on_delete={}, ask_on_shell={}, ask_on_sensitive_file={}, secret_leak_shield={}, sandbox_shell={}, sound_cues={}",
                     status.version,
                     if status.state.paused { "PAUSED" } else { "ACTIVE" },
                     focus,
                     leases_str,
+                    linked_str,
                     status.state.guardrails.ask_on_delete,
                     status.state.guardrails.ask_on_shell,
                     status.state.guardrails.ask_on_sensitive_file,
                     status.state.guardrails.secret_leak_shield,
                     status.state.guardrails.sandbox_shell,
+                    status.state.guardrails.sound_cues,
                 );
                 (text, false)
             }
@@ -1320,6 +1429,44 @@ async fn is_daemon_responsive(socket_path: &Path) -> bool {
         .ok()
         .flatten()
         .is_some()
+}
+
+fn play_subtle_cue(risk: RiskLevel) {
+    #[cfg(target_os = "macos")]
+    {
+        let sound = match risk {
+            RiskLevel::Low | RiskLevel::Medium => "/System/Library/Sounds/Pop.aiff",
+            RiskLevel::High | RiskLevel::Critical => "/System/Library/Sounds/Basso.aiff",
+        };
+        if Path::new(sound).exists() {
+            let _ = std::process::Command::new("/usr/bin/afplay")
+                .args(["-v", "0.35", sound])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps = match risk {
+            RiskLevel::Low | RiskLevel::Medium => "[System.Media.SystemSounds]::Asterisk.Play()",
+            RiskLevel::High | RiskLevel::Critical => "[System.Media.SystemSounds]::Exclamation.Play()",
+        };
+        let _ = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = risk;
+    }
 }
 
 async fn send_frame<W: AsyncWrite + Unpin>(writer: &mut W, resp: &IpcResponse) -> Result<()> {

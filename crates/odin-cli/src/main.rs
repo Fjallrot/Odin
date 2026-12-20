@@ -107,7 +107,36 @@ enum Commands {
         #[arg(long, default_value = "https://odin-relay.fjallrot.com")]
         relay: String,
     },
-    /// Show paired remote clients and relay connection status
+    /// Link another computer running Odin (Mac <-> Linux <-> Windows) using its pairing code
+    Link {
+        /// 2-minute ODIN-XXX-YYY pairing code from `odin pair` on the remote computer
+        code: String,
+        /// Short alias for the remote computer (e.g. "linux", "windows", "office-mac")
+        #[arg(short, long)]
+        name: String,
+        /// Cloudflare Worker relay base URL
+        #[arg(long, default_value = "https://odin-relay.fjallrot.com")]
+        relay: String,
+    },
+    /// Remove a linked remote Odin device by alias (or --all)
+    Unlink {
+        name: Option<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// List pending Ask-First / Pairing requests (handy on headless Linux servers)
+    Pending,
+    /// Approve a pending Ask-First or Pairing request from the terminal (for headless servers)
+    Approve {
+        request_id: String,
+    },
+    /// Deny a pending Ask-First or Pairing request from the terminal
+    Deny {
+        request_id: String,
+        #[arg(short, long)]
+        reason: Option<String>,
+    },
+    /// Show paired remote clients, linked devices, and relay connection status
     Devices,
     /// Revoke a paired remote client by ID, or all paired clients with --all
     Unpair {
@@ -288,6 +317,80 @@ fn main() -> Result<()> {
             Commands::Pair { relay } => {
                 run_pair_cli(&socket_path, &relay).await?;
             }
+            Commands::Link { code, name, relay } => {
+                let alias = name.trim().to_string();
+                if alias.is_empty() || alias.eq_ignore_ascii_case("local") {
+                    anyhow::bail!("Device alias must not be empty or 'local'");
+                }
+                let host_label = std::env::var("USER")
+                    .map(|u| format!("Odin on {u}'s machine"))
+                    .unwrap_or_else(|_| "Odin Linked Device".to_string());
+                println!("Requesting link to remote device '{alias}' (approve on the remote machine)…");
+                let linked = relay::claim_pairing(&relay, &code, &host_label, &alias).await?;
+                print_response(
+                    odin_mcp::send_ipc_request(&socket_path, &IpcRequest::LinkDevice { device: linked })
+                        .await?,
+                );
+                println!(
+                    "AI tools on this machine can now pass `device: \"{alias}\"` to access it safely."
+                );
+            }
+            Commands::Unlink { name, all } => {
+                let req = if all {
+                    IpcRequest::UnlinkDevice { name: None }
+                } else if let Some(n) = name {
+                    IpcRequest::UnlinkDevice { name: Some(n) }
+                } else {
+                    anyhow::bail!("Provide a device alias or --all");
+                };
+                print_response(odin_mcp::send_ipc_request(&socket_path, &req).await?);
+            }
+            Commands::Pending => {
+                let resp = odin_mcp::send_ipc_request(&socket_path, &IpcRequest::ListPendingApprovals).await?;
+                if let IpcResponse::PendingList { requests } = resp {
+                    if requests.is_empty() {
+                        println!("No pending Ask-First or Pairing requests.");
+                    } else {
+                        for r in requests {
+                            println!(
+                                "[{}] ({}) {} — {} ({})",
+                                r.request_id,
+                                r.risk.label(),
+                                r.action.label(),
+                                r.reason,
+                                r.target_path.display()
+                            );
+                        }
+                        println!("\nApprove with: odin approve <id>   |   Deny with: odin deny <id>");
+                    }
+                } else {
+                    print_response(resp);
+                }
+            }
+            Commands::Approve { request_id } => {
+                print_response(
+                    odin_mcp::send_ipc_request(
+                        &socket_path,
+                        &IpcRequest::SubmitDecision {
+                            request_id,
+                            decision: odin_core::ipc::ApprovalDecision::AllowOnce,
+                        },
+                    )
+                    .await?,
+                );
+            }
+            Commands::Deny { request_id, reason } => {
+                print_response(
+                    odin_mcp::send_ipc_request(
+                        &socket_path,
+                        &IpcRequest::SubmitDecision {
+                            request_id,
+                            decision: odin_core::ipc::ApprovalDecision::Deny { reason },
+                        },
+                    )
+                    .await?,
+                );
+            }
             Commands::Devices => {
                 let resp = odin_mcp::send_ipc_request(&socket_path, &IpcRequest::GetStatus).await?;
                 if let IpcResponse::Status { status } = resp {
@@ -311,13 +414,22 @@ fn main() -> Result<()> {
                         }
                         None => println!("Relay: Not configured (run `odin pair`)"),
                     }
-                    println!("Paired Clients ({}):", status.state.paired_clients.len());
+                    println!("Paired Inbound Clients ({}):", status.state.paired_clients.len());
                     for c in &status.state.paired_clients {
                         println!(
                             "  [{}] {} — paired {}",
                             c.id,
                             c.name,
                             c.created_at.format("%Y-%m-%d %H:%M UTC")
+                        );
+                    }
+                    println!("Linked Outbound Devices ({}):", status.state.linked_devices.len());
+                    for d in &status.state.linked_devices {
+                        println!(
+                            "  [{}] {} — linked {}",
+                            d.name,
+                            d.mcp_url,
+                            d.linked_at.format("%Y-%m-%d %H:%M UTC")
                         );
                     }
                 } else {

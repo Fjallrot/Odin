@@ -28,7 +28,7 @@ mcp-publisher publish
 
 ## 4. Cursor & Community MCP Directories
 - **Cursor 1-Click Install:** Live button on https://odin.fjallrot.com (`cursor://anysphere.cursor-deeplink/mcp/install?...`).
-- **Smithery:** https://smithery.ai (submit `https://github.com/Fjallrot/Odin`)
+- **Smithery / Arcade:** Public directory indexes directly from the Official MCP Registry (`io.github.Fjallrot/odin`).
 - **Glama:** https://glama.ai/mcp/servers (submit `https://github.com/Fjallrot/Odin`)
 - **Awesome MCP Servers:** Open a PR adding Odin to `punkpeye/awesome-mcp-servers`.
 

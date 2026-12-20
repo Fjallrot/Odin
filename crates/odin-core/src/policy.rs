@@ -190,6 +190,13 @@ pub struct Guardrails {
     pub secret_leak_shield: bool,
     /// Wrap shell commands in macOS sandbox-exec restricting writes to Focused Folder + /tmp.
     pub sandbox_shell: bool,
+    /// Play a subtle native OS sound cue when a floating Ask-First card appears.
+    #[serde(default = "default_true")]
+    pub sound_cues: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for Guardrails {
@@ -200,6 +207,7 @@ impl Default for Guardrails {
             ask_on_sensitive_file: true,
             secret_leak_shield: true,
             sandbox_shell: true,
+            sound_cues: true,
         }
     }
 }
@@ -233,6 +241,17 @@ pub struct RelayConfig {
     pub device_token: String,
 }
 
+/// Another user-owned computer running Odin linked via `odin link`.
+/// Allows local AI tools to pass `device: "<name>"` and securely route calls over HTTPS.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkedDevice {
+    pub name: String,
+    pub mcp_url: String,
+    pub client_id: String,
+    pub client_token: String,
+    pub linked_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyState {
     pub focused_folder: Option<PathBuf>,
@@ -243,6 +262,8 @@ pub struct PolicyState {
     pub relay: Option<RelayConfig>,
     #[serde(default)]
     pub paired_clients: Vec<PairedClient>,
+    #[serde(default)]
+    pub linked_devices: Vec<LinkedDevice>,
 }
 
 impl Default for PolicyState {
@@ -254,6 +275,7 @@ impl Default for PolicyState {
             paused: false,
             relay: None,
             paired_clients: Vec::new(),
+            linked_devices: Vec::new(),
         }
     }
 }

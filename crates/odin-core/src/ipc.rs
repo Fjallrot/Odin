@@ -1,6 +1,6 @@
 use crate::policy::{
-    ActionKind, ApprovalRequest, Guardrails, Lease, LeaseScope, PairedClient, PolicyState,
-    RelayConfig,
+    ActionKind, ApprovalRequest, Guardrails, Lease, LeaseScope, LinkedDevice, PairedClient,
+    PolicyState, RelayConfig,
 };
 use crate::snapshots::SnapshotRecord;
 use chrono::{DateTime, Utc};
@@ -107,6 +107,13 @@ pub enum IpcRequest {
     UnpairClient {
         id: Option<String>,
     },
+    LinkDevice {
+        device: LinkedDevice,
+    },
+    UnlinkDevice {
+        name: Option<String>,
+    },
+    ListPendingApprovals,
     Shutdown,
 }
 
@@ -126,6 +133,9 @@ pub enum IpcResponse {
     },
     PendingApproval {
         request: ApprovalRequest,
+    },
+    PendingList {
+        requests: Vec<ApprovalRequest>,
     },
     DecisionAccepted,
     Status {

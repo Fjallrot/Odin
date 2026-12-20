@@ -1,7 +1,8 @@
 use crate::daemon::DaemonEngine;
 use anyhow::{Context, Result};
+use chrono::Utc;
 use futures_util::{SinkExt, StreamExt};
-use odin_core::policy::RelayConfig;
+use odin_core::policy::{LinkedDevice, RelayConfig};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -52,6 +53,140 @@ pub async fn init_pairing(relay_url: &str, device_id: &str, device_token: &str) 
     resp.json::<PairInitResponse>()
         .await
         .context("invalid JSON response from Odin relay")
+}
+
+#[derive(Debug, Deserialize)]
+struct PairClaimResponse {
+    approved: Option<bool>,
+    client_id: Option<String>,
+    client_token: Option<String>,
+    mcp_url: Option<String>,
+    error: Option<String>,
+}
+
+/// Claims a 2-minute pairing code generated on another Odin machine (`odin pair`),
+/// waiting up to 95s while the remote user clicks "Approve Pairing" on that machine.
+pub async fn claim_pairing(
+    relay_url: &str,
+    pairing_code: &str,
+    local_client_name: &str,
+    alias: &str,
+) -> Result<LinkedDevice> {
+    let base = relay_url.trim_end_matches('/');
+    let endpoint = format!("{base}/api/pair/claim");
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(95))
+        .build()?;
+
+    let resp = client
+        .post(&endpoint)
+        .json(&json!({
+            "pairing_code": pairing_code.trim().to_uppercase(),
+            "client_name": local_client_name,
+        }))
+        .send()
+        .await
+        .with_context(|| format!("failed contacting Odin relay at {endpoint}"))?;
+
+    let status = resp.status();
+    let parsed: PairClaimResponse = resp
+        .json()
+        .await
+        .context("invalid JSON response from Odin relay during pairing claim")?;
+
+    if !status.is_success() || parsed.approved != Some(true) {
+        anyhow::bail!(
+            "{}",
+            parsed
+                .error
+                .unwrap_or_else(|| format!("Pairing rejected (HTTP {status})"))
+        );
+    }
+
+    Ok(LinkedDevice {
+        name: alias.to_string(),
+        mcp_url: parsed.mcp_url.context("relay omitted mcp_url")?,
+        client_id: parsed.client_id.context("relay omitted client_id")?,
+        client_token: parsed.client_token.context("relay omitted client_token")?,
+        linked_at: Utc::now(),
+    })
+}
+
+/// Forwards an MCP `tools/call` securely over HTTPS to a linked remote Odin machine.
+/// The remote machine enforces its own Focused Folder, Leases, Vault, Auto-Undo & Ask-First cards.
+pub async fn forward_tool_to_linked_device(
+    device: &LinkedDevice,
+    tool: &str,
+    mut arguments: Value,
+) -> Result<(String, bool)> {
+    // Strip `device` before forwarding to prevent routing loops
+    if let Some(map) = arguments.as_object_mut() {
+        map.remove("device");
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(125))
+        .build()?;
+
+    let rpc_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": tool,
+            "arguments": arguments
+        }
+    });
+
+    let resp = client
+        .post(&device.mcp_url)
+        .bearer_auth(&device.client_token)
+        .json(&rpc_body)
+        .send()
+        .await
+        .with_context(|| format!("failed reaching linked device '{}' at {}", device.name, device.mcp_url))?;
+
+    let status = resp.status();
+    let body: Value = resp
+        .json()
+        .await
+        .with_context(|| format!("invalid JSON response from linked device '{}'", device.name))?;
+
+    if !status.is_success() {
+        let msg = body
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("linked device '{}' returned HTTP {status}", device.name));
+        return Ok((format!("[device: {}] {msg}", device.name), true));
+    }
+
+    if let Some(err) = body.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("remote MCP error");
+        return Ok((format!("[device: {}] {msg}", device.name), true));
+    }
+
+    let is_error = body
+        .get("result")
+        .and_then(|r| r.get("isError"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let text = body
+        .get("result")
+        .and_then(|r| r.get("content"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("(empty response)")
+        .to_string();
+
+    Ok((format!("[device: {}]\n{text}", device.name), is_error))
 }
 
 /// Notifies the Cloudflare relay to immediately delete a revoked paired client (or all clients).
