@@ -506,6 +506,7 @@ export default {
         client_name?: string;
         client_pub_key?: string;
         use_qr_secret?: boolean;
+        client_instance_id?: string;
       } | null;
 
       const rawCode = normalizePairingCode(body?.pairing_code || "");
@@ -550,6 +551,10 @@ export default {
           client_name: clientName,
           client_pub_key: typeof body?.client_pub_key === "string" ? body.client_pub_key.slice(0, 200) : undefined,
           use_qr_secret: Boolean(body?.use_qr_secret),
+          client_instance_id:
+            typeof body?.client_instance_id === "string"
+              ? body.client_instance_id.trim().slice(0, 64)
+              : undefined,
           mcp_url: `${origin}/mcp/${device_id}`,
         }),
       });
@@ -650,6 +655,12 @@ export class OdinPairIndex implements DurableObject {
         device_id: string;
         expires_at: number;
       };
+      // Invalidate any previous unexpired pairing code for this same computer
+      const prevCode = await this.state.storage.get<string>(`active_code:${device_id}`);
+      if (prevCode && prevCode !== code) {
+        await this.state.storage.delete(`code:${prevCode}`);
+      }
+      await this.state.storage.put(`active_code:${device_id}`, code);
       await this.state.storage.put(`code:${code}`, { device_id, expires_at });
       return jsonResponse({ ok: true });
     }
@@ -859,15 +870,44 @@ export class OdinDeviceRoom implements DurableObject {
     }
 
     if (url.pathname === "/claim-pair" && request.method === "POST") {
-      const { device_id, pairing_code, client_name, client_pub_key, use_qr_secret, mcp_url } =
-        (await request.json()) as {
-          device_id?: string;
-          pairing_code: string;
-          client_name: string;
-          client_pub_key?: string;
-          use_qr_secret?: boolean;
-          mcp_url: string;
-        };
+      const {
+        device_id,
+        pairing_code,
+        client_name,
+        client_pub_key,
+        use_qr_secret,
+        client_instance_id,
+        mcp_url,
+      } = (await request.json()) as {
+        device_id?: string;
+        pairing_code: string;
+        client_name: string;
+        client_pub_key?: string;
+        use_qr_secret?: boolean;
+        client_instance_id?: string;
+        mcp_url: string;
+      };
+
+      // Prevent the same phone/device from pairing repeatedly to the same computer
+      if (client_instance_id) {
+        const existingClients = await this.state.storage.list<{
+          client_id: string;
+          instance_id?: string;
+        }>({ prefix: "client:" });
+        for (const rec of existingClients.values()) {
+          if (rec.instance_id && rec.instance_id === client_instance_id) {
+            return jsonResponse(
+              {
+                error: "This device is already paired with this computer. Open Odin Remote (or unpair it first to re-pair).",
+                already_paired: true,
+                device_id: device_id || "",
+              },
+              409
+            );
+          }
+        }
+      }
+
       const reqId = crypto.randomUUID();
       try {
         const reply = (await this.sendToDeviceAndWait(
@@ -901,6 +941,7 @@ export class OdinDeviceRoom implements DurableObject {
           client_id: reply.client_id,
           name: client_name,
           token_hash: reply.token_hash,
+          instance_id: client_instance_id || undefined,
           created_at: Date.now(),
         });
 
@@ -959,7 +1000,14 @@ export class OdinDeviceRoom implements DurableObject {
         );
       }
 
-      const command = await request.json().catch(() => ({ action: "state" }));
+      const command = (await request.json().catch(() => ({ action: "state" }))) as {
+        action?: string;
+      };
+      // Allow a paired phone to cleanly unpair itself so it can be forgotten/re-paired cleanly
+      if (command?.action === "unpair_self") {
+        await this.state.storage.delete(`client:${matchedClientId}`);
+        return jsonResponse({ ok: true, unpaired: true });
+      }
       const reqId = crypto.randomUUID();
       try {
         const reply = (await this.sendToDeviceAndWait(
@@ -1322,10 +1370,20 @@ function renderPairPage(_origin: string, prefillCode: string): string {
             pairing_code: code,
             client_name: 'Odin Remote (' + devLabel + ')',
             client_pub_key: ecdh.pubB64,
-            use_qr_secret: Boolean(qrSecret)
+            use_qr_secret: Boolean(qrSecret),
+            client_instance_id: getOrCreatePhoneId()
           })
         });
         const data = await res.json();
+        if (res.status === 409 && data.already_paired) {
+          const list = JSON.parse(localStorage.getItem('odin_remote_devices') || '[]');
+          if (data.device_id && list.some((d) => d.device_id === data.device_id)) {
+            localStorage.setItem('odin_remote_active', data.device_id);
+            window.location.href = '/remote';
+            return;
+          }
+          throw new Error(data.error || 'Already paired with this computer. Unpair on your computer first to re-pair.');
+        }
         if (!res.ok) throw new Error(data.error || 'Code expired — open Show Pairing Key & QR again.');
         const deviceId = data.device_id || (data.mcp_url || '').split('/mcp/')[1] || '';
         if (!deviceId || !data.client_token) throw new Error('Missing device credentials');
@@ -1381,6 +1439,15 @@ function renderPairPage(_origin: string, prefillCode: string): string {
 const WEBCRYPTO_E2EE_JS = `
 const ODIN_E2EE_INFO = new TextEncoder().encode('odin-e2ee-v1');
 const ODIN_E2EE_AAD = new TextEncoder().encode('odin-e2ee-v1');
+function getOrCreatePhoneId() {
+  let id = localStorage.getItem('odin_phone_id');
+  if (!id) {
+    const buf = crypto.getRandomValues(new Uint8Array(12));
+    id = 'ph_' + Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem('odin_phone_id', id);
+  }
+  return id;
+}
 function b64Encode(bytes) {
   let s = '';
   for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
@@ -1625,7 +1692,20 @@ function renderRemoteAppPage(_origin: string): string {
       pollOnce();
     }
 
-    function removeDevice(id) {
+    async function removeDevice(id) {
+      const target = devices.find((d) => d.device_id === id);
+      if (target) {
+        try {
+          await fetch('/api/remote/' + encodeURIComponent(target.device_id), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer ' + target.token
+            },
+            body: JSON.stringify({ action: 'unpair_self' })
+          });
+        } catch {}
+      }
       devices = devices.filter((d) => d.device_id !== id);
       localStorage.setItem('odin_remote_devices', JSON.stringify(devices));
       loadDevices();
@@ -1693,10 +1773,20 @@ function renderRemoteAppPage(_origin: string): string {
             pairing_code: code,
             client_name: 'Odin Remote (' + label + ')',
             client_pub_key: ecdh.pubB64,
-            use_qr_secret: false
+            use_qr_secret: false,
+            client_instance_id: getOrCreatePhoneId()
           })
         });
         const data = await res.json();
+        if (res.status === 409 && data.already_paired) {
+          if (data.device_id && devices.some((d) => d.device_id === data.device_id)) {
+            showingPairForm = false;
+            selectDevice(data.device_id);
+            showToast('Already paired with this computer!');
+            return;
+          }
+          throw new Error(data.error || 'Already paired with this computer.');
+        }
         if (!res.ok) throw new Error(data.error || 'Pairing failed');
         const deviceId = data.device_id || (data.mcp_url || '').split('/mcp/')[1] || '';
         let e2eeKey = null;
