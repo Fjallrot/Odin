@@ -1,6 +1,7 @@
 export interface Env {
   ODIN_ROOMS: DurableObjectNamespace;
   PAIR_CODES: DurableObjectNamespace;
+  OPENAI_APPS_CHALLENGE?: string;
 }
 
 const PAIR_TTL_MS = 120_000; // 2 minutes for ODIN-XXX-YYY pairing code
@@ -111,6 +112,18 @@ export default {
 
     if (path === "/healthz") {
       return jsonResponse({ ok: true, service: "odin-relay" });
+    }
+
+    // OpenAI Apps / Connectors domain ownership verification challenge
+    if (path === "/.well-known/openai-apps-challenge") {
+      const token = env.OPENAI_APPS_CHALLENGE?.trim();
+      if (!token) {
+        return new Response("OPENAI_APPS_CHALLENGE not configured", { status: 404 });
+      }
+      return new Response(token, {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
     }
 
     // --- OAuth 2.1 Discovery Metadata (RFC 9728 + RFC 8414) for ChatGPT & MCP Clients ---

@@ -319,6 +319,13 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "odin_status",
             "description": "Inspect Odin's current Focused Folder, active Time-Based Leases, and guardrail status so you stay politely inside the user's authorized workspace.",
+            "annotations": {
+                "title": "Check Odin Workspace Status",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -328,6 +335,13 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "read_file",
             "description": "Read a text file on the user's device. Automatically protected by Odin's Focused Folder, Vault denylist, and Secret Leak Shield.",
+            "annotations": {
+                "title": "Read Local File",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -341,6 +355,13 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "write_file",
             "description": "Create or overwrite a file. Odin automatically saves an undo snapshot first and shows an Ask-First card if outside the Focused Folder or touching sensitive files.",
+            "annotations": {
+                "title": "Create or Overwrite File",
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -353,6 +374,13 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "edit_file",
             "description": "Surgically replace exact text inside an existing file. Odin shows a diff preview on Ask-First cards and captures an automatic undo snapshot.",
+            "annotations": {
+                "title": "Edit Local File",
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -367,6 +395,13 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "delete_file",
             "description": "Delete a single regular file. Protected by Ask-on-Delete guardrail and automatic undo snapshot.",
+            "annotations": {
+                "title": "Delete Local File",
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -378,6 +413,13 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "list_dir",
             "description": "List files and folders in a directory (skipping heavy build dirs and hidden vault paths).",
+            "annotations": {
+                "title": "List Directory Contents",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -389,6 +431,13 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "search_files",
             "description": "Search text or regex across files in a directory. Secret snippets are automatically redacted when Secret Leak Shield is active.",
+            "annotations": {
+                "title": "Search Local Files",
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -402,6 +451,13 @@ pub fn tool_definitions() -> Vec<Value> {
         json!({
             "name": "run_command",
             "description": "Run a shell command headlessly in the background (no terminal window opens). On macOS, writes are OS-sandboxed to the Focused Folder + /tmp.",
+            "annotations": {
+                "title": "Run Sandboxed Local Command",
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
