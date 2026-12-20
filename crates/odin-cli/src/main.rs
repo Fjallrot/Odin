@@ -717,9 +717,16 @@ fn read_clipboard_pairing_code() -> Option<String> {
     let raw: Option<String> = None;
 
     raw.and_then(|s| {
-        let up = s.trim().to_uppercase();
-        if up.starts_with("ODIN-") && up.len() <= 24 {
-            Some(up)
+        let cleaned: String = s
+            .trim()
+            .to_uppercase()
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '-')
+            .collect();
+        if cleaned.len() == 6 && cleaned.chars().all(|c| c.is_ascii_digit()) {
+            Some(format!("{} {}", &cleaned[..3], &cleaned[3..]))
+        } else if cleaned.starts_with("ODIN") && cleaned.len() <= 20 {
+            Some(s.trim().to_uppercase())
         } else {
             None
         }

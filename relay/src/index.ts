@@ -39,13 +39,27 @@ function constantTimeEqual(a: string, b: string): boolean {
 }
 
 function generatePairingCode(): string {
-  const digits = "23456789";
-  const letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const digits = "0123456789";
   const rand = new Uint8Array(6);
   crypto.getRandomValues(rand);
-  const part1 = `${digits[rand[0] % digits.length]}${digits[rand[1] % digits.length]}${digits[rand[2] % digits.length]}`;
-  const part2 = `${letters[rand[3] % letters.length]}${letters[rand[4] % letters.length]}${letters[rand[5] % letters.length]}`;
-  return `ODIN-${part1}-${part2}`;
+  let out = "";
+  for (let i = 0; i < 6; i++) {
+    out += digits[rand[i] % 10];
+  }
+  return out;
+}
+
+function normalizePairingCode(raw: string): string {
+  const cleaned = raw.trim().toUpperCase().replace(/[\s-]+/g, "");
+  return cleaned;
+}
+
+function formatPairingCode(code: string): string {
+  const clean = normalizePairingCode(code);
+  if (/^\d{6}$/.test(clean)) {
+    return `${clean.slice(0, 3)} ${clean.slice(3)}`;
+  }
+  return code.trim().toUpperCase();
 }
 
 function corsHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -277,7 +291,7 @@ export default {
         code_challenge?: string;
       } | null;
 
-      const rawCode = body?.pairing_code?.trim().toUpperCase();
+      const rawCode = normalizePairingCode(body?.pairing_code || "");
       const redirectUri = body?.redirect_uri || "";
       const clientId = body?.client_id || "";
       const state = body?.state || "";
@@ -285,7 +299,7 @@ export default {
       const clientName = (body?.client_name || "ChatGPT").trim().slice(0, 64);
 
       if (!rawCode) {
-        return jsonResponse({ error: "Please enter the ODIN-XXX-YYY code from `odin pair`" }, 400);
+        return jsonResponse({ error: "Please enter the 6-digit code from Odin" }, 400);
       }
       if (!redirectUri || !isValidRedirectUri(redirectUri)) {
         return jsonResponse({ error: "Invalid OAuth redirect_uri" }, 400);
@@ -460,7 +474,7 @@ export default {
         client_name?: string;
       } | null;
 
-      const rawCode = body?.pairing_code?.trim().toUpperCase();
+      const rawCode = normalizePairingCode(body?.pairing_code || "");
       const clientName = (body?.client_name || "Remote AI Client").trim().slice(0, 64);
       if (!rawCode) {
         return jsonResponse({ error: "pairing_code is required" }, 400);
@@ -1026,42 +1040,52 @@ function renderOAuthPage(opts: {
     p { margin: 0 0 18px; color: var(--muted); font-size: 0.9rem; line-height: 1.5; }
     label { display: block; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px; }
     input {
-      width: 100%; padding: 11px 12px; border-radius: 10px; font-size: 1rem;
-      border: 1px solid var(--border); background: transparent; color: var(--text);
-      margin-bottom: 14px; font-family: ui-monospace, Menlo, monospace; text-transform: uppercase;
+      width: 100%; padding: 14px 12px; border-radius: 12px; font-size: 1.8rem; font-weight: 700;
+      letter-spacing: 0.18em; text-align: center;
+      border: 1.5px solid var(--border); background: transparent; color: var(--text);
+      margin-bottom: 14px; font-family: ui-monospace, Menlo, monospace;
     }
+    input:focus { outline: none; border-color: var(--accent); }
     button {
-      width: 100%; padding: 11px; border: none; border-radius: 10px;
-      background: var(--accent); color: #fff; font-weight: 600; font-size: 0.95rem; cursor: pointer;
+      width: 100%; padding: 13px; border: none; border-radius: 12px;
+      background: var(--accent); color: #fff; font-weight: 600; font-size: 1rem; cursor: pointer;
     }
     button:disabled { opacity: 0.6; cursor: wait; }
-    .err { color: #ef4444; margin-top: 12px; font-size: 0.85rem; }
+    .err { color: #ef4444; margin-top: 12px; font-size: 0.85rem; text-align: center; }
   </style>
 </head>
 <body>
   <div class="box">
-    <h1>◉ Connect ${safeName} to Odin</h1>
-    <p>Open <strong>Odin Menu Bar → Paired Devices → Show Pairing Key &amp; QR…</strong> (or run <code>odin pair</code>), enter the 2-minute key below, and click <strong>Approve Pairing</strong> on the floating card on your screen.</p>
-    <label for="code">Odin Pairing Code</label>
-    <input id="code" placeholder="ODIN-482-K9P" autocomplete="off" autofocus />
-    <button id="btn" onclick="submitPair()">Pair &amp; Connect ${safeName}</button>
+    <h1>◉ Connect ${safeName}</h1>
+    <p>Open <strong>Odin → Show Pairing Key &amp; QR</strong> on your computer and enter the 6-digit code.</p>
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="482 917" maxlength="14" autofocus />
+    <button id="btn" onclick="submitPair()">Connect ${safeName}</button>
     <div id="err" class="err"></div>
   </div>
   <script>
     const oauthParams = ${payload};
+    const codeInput = document.getElementById('code');
+    codeInput.addEventListener('input', () => {
+      const digits = codeInput.value.replace(/\\D/g, '');
+      if (digits.length === 6 && /^\\d+$/.test(codeInput.value.replace(/[\\s-]/g, ''))) {
+        codeInput.value = digits.slice(0, 3) + ' ' + digits.slice(3);
+        submitPair();
+      }
+    });
     async function submitPair() {
       const btn = document.getElementById('btn');
+      if (btn.disabled) return;
       const err = document.getElementById('err');
       err.textContent = '';
       btn.disabled = true;
-      btn.textContent = 'Check your computer to Approve…';
+      btn.textContent = 'Tap Approve on your computer…';
       try {
         const res = await fetch('/oauth/authorize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             ...oauthParams,
-            pairing_code: document.getElementById('code').value.trim()
+            pairing_code: codeInput.value.trim()
           })
         });
         const data = await res.json();
@@ -1070,7 +1094,7 @@ function renderOAuthPage(opts: {
       } catch (e) {
         err.textContent = e.message;
         btn.disabled = false;
-        btn.textContent = 'Pair & Connect ${safeName}';
+        btn.textContent = 'Connect ${safeName}';
       }
     }
   </script>
@@ -1078,157 +1102,160 @@ function renderOAuthPage(opts: {
 </html>`;
 }
 
-function renderPairPage(origin: string, prefillCode: string): string {
-  const safeCode = escapeHtml(prefillCode);
-  const qrBlock = prefillCode
-    ? (() => {
-        const pairUrl = `${origin}/pair?code=${encodeURIComponent(prefillCode)}`;
-        const svg = encodeQrSvg(pairUrl);
-        return `
-    <div class="qr-card">
-      ${svg}
-      <div class="qr-key">${safeCode}</div>
-      <div class="qr-sub">Scan with your phone or copy this 2-minute key</div>
-      <button type="button" class="btn-secondary" onclick="copyKey('${safeCode}')">Copy Pairing Key</button>
-    </div>`;
-      })()
-    : "";
+function renderPairPage(_origin: string, prefillCode: string): string {
+  const cleanCode = normalizePairingCode(prefillCode);
+  const prettyCode = formatPairingCode(cleanCode);
+  const safePretty = escapeHtml(prettyCode);
+  const safeClean = escapeHtml(cleanCode);
+  const hasCode = cleanCode.length > 0;
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Pair with Odin</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Connect to Odin</title>
+  <link rel="icon" type="image/svg+xml" href="/icon.svg" />
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f5f5f7; --card: #ffffff; --border: rgba(0,0,0,0.12);
-      --text: #1c1c1e; --muted: #6e6e73; --accent: #007aff;
+      --bg: #f5f5f7; --card: #ffffff; --surface: #ececf0;
+      --border: rgba(0,0,0,0.10); --text: #1c1c1e; --muted: #6e6e73; --accent: #007aff;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #111216; --card: #1c1e24; --border: rgba(255,255,255,0.12);
-        --text: #f5f5f7; --muted: #8e8e93; --accent: #0a84ff;
+        --bg: #0f1014; --card: #1a1c22; --surface: #23262f;
+        --border: rgba(255,255,255,0.10); --text: #f5f5f7; --muted: #8e8e93; --accent: #0a84ff;
       }
     }
-    * { box-sizing: border-box; }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
     body {
       margin: 0; min-height: 100vh; display: grid; place-items: center;
       font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
       background: var(--bg); color: var(--text); padding: 20px;
     }
     .box {
-      width: 100%; max-width: 440px; background: var(--card);
-      border: 1px solid var(--border); border-radius: 16px; padding: 24px;
+      width: 100%; max-width: 390px; background: var(--card);
+      border: 1px solid var(--border); border-radius: 20px; padding: 28px 24px;
+      text-align: center;
     }
-    h1 { margin: 0 0 6px; font-size: 1.3rem; }
-    p { margin: 0 0 18px; color: var(--muted); font-size: 0.9rem; line-height: 1.5; }
-    .tip {
-      padding: 12px; border-radius: 10px; border: 1px solid var(--border);
-      font-size: 0.84rem; margin-bottom: 16px; line-height: 1.5;
+    .logo { width: 54px; height: 54px; border-radius: 14px; margin-bottom: 12px; }
+    h1 { margin: 0 0 6px; font-size: 1.35rem; }
+    p { margin: 0 0 20px; color: var(--muted); font-size: 0.92rem; line-height: 1.45; }
+    .code-chip {
+      display: inline-block; padding: 8px 18px; border-radius: 12px;
+      background: var(--surface); font-family: ui-monospace, Menlo, monospace;
+      font-size: 1.5rem; font-weight: 700; letter-spacing: 0.12em; margin-bottom: 18px;
     }
-    .qr-card {
-      text-align: center; padding: 16px; margin-bottom: 18px;
-      border-radius: 12px; border: 1px solid var(--border);
+    .code-input {
+      width: 100%; padding: 14px 12px; border-radius: 14px; font-size: 1.85rem; font-weight: 700;
+      letter-spacing: 0.18em; text-align: center; border: 1.5px solid var(--border);
+      background: transparent; color: var(--text); margin-bottom: 14px;
+      font-family: ui-monospace, Menlo, monospace;
     }
-    .qr-card svg {
-      width: 184px; height: 184px; background: #ffffff; padding: 10px;
-      border-radius: 10px; display: block; margin: 0 auto 10px;
-    }
-    .qr-key {
-      font-family: ui-monospace, Menlo, monospace; font-size: 1.35rem;
-      font-weight: 700; letter-spacing: 0.04em; margin-bottom: 4px;
-    }
-    .qr-sub { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
-    .btn-secondary {
-      background: transparent; color: var(--accent);
-      border: 1px solid var(--border); width: auto; padding: 7px 14px; font-size: 0.84rem;
-    }
-    code { font-family: ui-monospace, Menlo, monospace; }
-    label { display: block; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px; }
-    input {
-      width: 100%; padding: 10px 12px; border-radius: 10px; font-size: 0.95rem;
-      border: 1px solid var(--border); background: transparent; color: var(--text);
-      margin-bottom: 14px; font-family: ui-monospace, Menlo, monospace;
-    }
+    .code-input:focus { outline: none; border-color: var(--accent); }
     button {
-      width: 100%; padding: 11px; border: none; border-radius: 10px;
-      background: var(--accent); color: #fff; font-weight: 600; font-size: 0.95rem; cursor: pointer;
+      width: 100%; padding: 14px; border: none; border-radius: 14px;
+      background: var(--accent); color: #fff; font-weight: 600; font-size: 1.02rem; cursor: pointer;
     }
     button:disabled { opacity: 0.6; cursor: wait; }
-    .out {
-      margin-top: 16px; padding: 12px; border-radius: 10px;
-      border: 1px solid var(--border); font-size: 0.82rem; display: none;
-      word-break: break-all; font-family: ui-monospace, Menlo, monospace;
+    .sub-link { display: inline-block; margin-top: 14px; font-size: 0.84rem; color: var(--accent); text-decoration: none; font-weight: 600; }
+    .err { color: #ff453a; margin-top: 12px; font-size: 0.86rem; }
+    details { margin-top: 22px; text-align: left; border-top: 1px solid var(--border); padding-top: 14px; }
+    summary { font-size: 0.8rem; color: var(--muted); cursor: pointer; list-style: none; text-align: center; }
+    .adv-input {
+      width: 100%; padding: 10px 12px; border-radius: 10px; font-size: 0.9rem;
+      border: 1px solid var(--border); background: transparent; color: var(--text);
+      margin: 10px 0; font-family: ui-monospace, Menlo, monospace;
     }
-    .err { color: #ef4444; margin-top: 12px; font-size: 0.85rem; }
+    .btn-ghost {
+      background: var(--surface); color: var(--text); padding: 10px; font-size: 0.88rem; border-radius: 10px;
+    }
+    .out {
+      margin-top: 12px; padding: 12px; border-radius: 10px; background: var(--surface);
+      font-size: 0.78rem; display: none; word-break: break-all; font-family: ui-monospace, Menlo, monospace;
+    }
   </style>
 </head>
 <body>
   <div class="box">
-    <h1>◉ Pair with Odin</h1>
-    ${qrBlock}
-    <div class="tip" style="border-color: var(--accent);">
-      <strong>On your phone?</strong><br>
-      Pair this phone as a live <strong>Odin Remote Controller</strong> to tap Allow / Deny, Pause AI, or Undo edits from anywhere.
-      <div style="margin-top:10px;">
-        <input id="computerLabel" value="My Computer" placeholder="Nickname (e.g. MacBook, Linux)" style="margin-bottom:8px;" />
-        <button id="phoneBtn" onclick="pairPhoneRemote()">Pair as Phone Remote Controller</button>
-      </div>
-      <div style="margin-top:8px; font-size:0.78rem; color:var(--muted);">
-        Already paired? <a href="/remote" style="color:var(--accent); font-weight:600;">Open Phone Remote →</a>
-      </div>
-    </div>
-    <div class="tip">
-      <strong>Using ChatGPT?</strong><br>
-      In ChatGPT → <strong>Settings → Apps &amp; Connectors → Developer Mode → Create</strong>, paste:<br>
-      <code>https://odin-relay.fjallrot.com/mcp</code><br>
-      Select <strong>OAuth</strong> — ChatGPT will open the pairing screen automatically!
-    </div>
-    <p>Or pair a manual Bearer-token MCP client with your 2-minute key:</p>
-    <label for="code">Pairing Key</label>
-    <input id="code" value="${safeCode}" placeholder="ODIN-482-K9P" autocomplete="off" />
-    <label for="name">Client Name</label>
-    <input id="name" value="Remote MCP Client" />
-    <button id="btn" class="btn-secondary" style="width:100%; padding:10px;" onclick="claim()">Pair Manual MCP Client</button>
+    <img class="logo" src="/icon.svg" alt="Odin" />
+    <h1>Connect to Odin</h1>
+    ${
+      hasCode
+        ? `<p>Tap below, then click <strong>Approve</strong> on your computer.</p>
+    <div class="code-chip">${safePretty}</div>
+    <input id="code" type="hidden" value="${safeClean}" />
+    <button id="phoneBtn" onclick="pairPhoneRemote()">Connect Now</button>`
+        : `<p>Enter the 6-digit code shown in Odin on your computer.</p>
+    <input id="code" class="code-input" inputmode="numeric" autocomplete="one-time-code" placeholder="482 917" maxlength="14" autofocus />
+    <button id="phoneBtn" onclick="pairPhoneRemote()">Connect</button>`
+    }
     <div id="err" class="err"></div>
-    <div id="out" class="out"></div>
+    <a class="sub-link" href="/remote">Already paired? Open Odin Remote →</a>
+
+    <details>
+      <summary>Advanced: Pair ChatGPT or manual MCP client</summary>
+      <p style="margin:10px 0 8px; font-size:0.8rem;">
+        <strong>ChatGPT:</strong> Add <code>https://odin-relay.fjallrot.com/mcp</code> with <strong>OAuth</strong>.
+      </p>
+      <input id="name" class="adv-input" value="Remote MCP Client" placeholder="Client Name" />
+      <button id="btn" class="btn-ghost" onclick="claim()">Get Manual Bearer Token</button>
+      <div id="out" class="out"></div>
+    </details>
   </div>
   <script>
-    function copyKey(key) {
-      if (navigator.clipboard) navigator.clipboard.writeText(key);
+    function detectPhoneLabel() {
+      const ua = navigator.userAgent || '';
+      if (/iPhone/i.test(ua)) return 'iPhone';
+      if (/iPad/i.test(ua)) return 'iPad';
+      if (/Android/i.test(ua)) return 'Android';
+      if (/Mac/i.test(ua)) return 'Mac';
+      if (/Windows/i.test(ua)) return 'Windows PC';
+      return 'My Device';
+    }
+    const codeEl = document.getElementById('code');
+    if (codeEl && codeEl.type !== 'hidden') {
+      codeEl.addEventListener('input', () => {
+        const digits = codeEl.value.replace(/\\D/g, '');
+        if (digits.length === 6 && /^\\d+$/.test(codeEl.value.replace(/[\\s-]/g, ''))) {
+          codeEl.value = digits.slice(0, 3) + ' ' + digits.slice(3);
+          pairPhoneRemote();
+        }
+      });
     }
     async function pairPhoneRemote() {
       const btn = document.getElementById('phoneBtn');
+      if (btn.disabled) return;
       const err = document.getElementById('err');
-      const code = document.getElementById('code').value.trim().toUpperCase();
-      const label = (document.getElementById('computerLabel').value || '').trim() || 'My Computer';
+      const code = (document.getElementById('code').value || '').trim();
       err.textContent = '';
-      if (!code) { err.textContent = 'Enter your ODIN-XXX-YYY pairing key first.'; return; }
-      btn.disabled = true; btn.textContent = 'Tap Approve on your computer…';
+      if (!code) { err.textContent = 'Enter the 6-digit code from Odin.'; return; }
+      const devLabel = detectPhoneLabel();
+      btn.disabled = true; btn.textContent = 'Click Approve on your computer…';
       try {
         const res = await fetch('/api/pair/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             pairing_code: code,
-            client_name: 'Phone Remote (' + label + ')'
+            client_name: 'Odin Remote (' + devLabel + ')'
           })
         });
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Pairing failed');
+        if (!res.ok) throw new Error(data.error || 'Code expired — open Show Pairing Key & QR again.');
         const deviceId = data.device_id || (data.mcp_url || '').split('/mcp/')[1] || '';
         if (!deviceId || !data.client_token) throw new Error('Missing device credentials');
         const list = JSON.parse(localStorage.getItem('odin_remote_devices') || '[]');
         const filtered = list.filter((d) => d.device_id !== deviceId);
+        const label = filtered.length ? ('Computer ' + (filtered.length + 1)) : 'My Computer';
         filtered.unshift({ device_id: deviceId, token: data.client_token, label });
         localStorage.setItem('odin_remote_devices', JSON.stringify(filtered));
         localStorage.setItem('odin_remote_active', deviceId);
         window.location.href = '/remote';
       } catch (e) {
         err.textContent = e.message;
-        btn.disabled = false; btn.textContent = 'Pair as Phone Remote Controller';
+        btn.disabled = false; btn.textContent = '${hasCode ? "Connect Now" : "Connect"}';
       }
     }
     async function claim() {
@@ -1236,14 +1263,14 @@ function renderPairPage(origin: string, prefillCode: string): string {
       const err = document.getElementById('err');
       const out = document.getElementById('out');
       err.textContent = ''; out.style.display = 'none';
-      btn.disabled = true; btn.textContent = 'Check your computer to Approve…';
+      btn.disabled = true; btn.textContent = 'Click Approve on your computer…';
       try {
         const res = await fetch('/api/pair/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            pairing_code: document.getElementById('code').value.trim(),
-            client_name: document.getElementById('name').value.trim() || 'Remote MCP Client'
+            pairing_code: (document.getElementById('code').value || '').trim(),
+            client_name: (document.getElementById('name').value || '').trim() || 'Remote MCP Client'
           })
         });
         const data = await res.json();
@@ -1256,7 +1283,7 @@ function renderPairPage(origin: string, prefillCode: string): string {
       } catch (e) {
         err.textContent = e.message;
       } finally {
-        btn.disabled = false; btn.textContent = 'Pair Manual MCP Client';
+        btn.disabled = false; btn.textContent = 'Get Manual Bearer Token';
       }
     }
   </script>
@@ -1484,14 +1511,14 @@ function renderRemoteAppPage(_origin: string): string {
     function renderPairForm() {
       document.getElementById('statusDot').className = 'dot';
       document.getElementById('app').innerHTML =
-        '<div class="card">' +
-          '<div class="section-title">Pair a Computer</div>' +
-          '<p class="meta" style="margin-top:0;">On your Mac, Windows, or Linux computer open <strong>Odin Menu Bar → Paired Devices → Show Pairing Key &amp; QR…</strong> (or run <code>odin pair</code>).</p>' +
-          '<input id="newCode" placeholder="ODIN-482-K9P" autocomplete="off" />' +
-          '<input id="newLabel" placeholder="Nickname (e.g. MacBook, Linux Server)" />' +
+        '<div class="card" style="text-align:center;">' +
+          '<div class="section-title">Connect a Computer</div>' +
+          '<p class="meta" style="margin-top:0;">Scan the QR code in Odin on your computer, or type the 6-digit code:</p>' +
+          '<input id="newCode" inputmode="numeric" autocomplete="one-time-code" placeholder="482 917" maxlength="14" style="font-size:1.65rem; font-weight:700; letter-spacing:0.16em; text-align:center;" />' +
+          '<input id="newLabel" placeholder="Name (optional, e.g. MacBook)" style="font-family:inherit; font-size:0.9rem;" />' +
           '<div class="actions">' +
-            '<button class="primary" id="pairSubmit" onclick="submitNewPair()">Pair Computer</button>' +
-            (devices.length ? '<button onclick="showingPairForm=false; renderTabs(); pollOnce();">Cancel</button>' : '<button onclick="window.location.href=\\'/pair\\'">Open /pair</button>') +
+            '<button class="primary" id="pairSubmit" onclick="submitNewPair()">Connect</button>' +
+            (devices.length ? '<button onclick="showingPairForm=false; renderTabs(); pollOnce();">Cancel</button>' : '<button onclick="window.location.href=\\'/pair\\'">Help</button>') +
           '</div>' +
           '<div id="pairErr" class="meta" style="color:var(--red); margin-top:10px;"></div>' +
         '</div>' +
@@ -1499,6 +1526,16 @@ function renderRemoteAppPage(_origin: string): string {
           '<div class="section-title">Tip: Install on Home Screen</div>' +
           '<p class="meta" style="margin:0;">On iPhone tap <strong>Share → Add to Home Screen</strong>. On Android tap <strong>⋮ → Install app</strong> for instant 1-tap remote approvals.</p>' +
         '</div>';
+      const nc = document.getElementById('newCode');
+      if (nc) {
+        nc.addEventListener('input', () => {
+          const digits = nc.value.replace(/\\D/g, '');
+          if (digits.length === 6 && /^\\d+$/.test(nc.value.replace(/[\\s-]/g, ''))) {
+            nc.value = digits.slice(0, 3) + ' ' + digits.slice(3);
+            submitNewPair();
+          }
+        });
+      }
     }
 
     async function submitNewPair() {

@@ -1145,14 +1145,15 @@ impl eframe::App for OdinPairQrApp {
                             .show(ui, |ui| {
                                 ui.set_width(self.width - 54.0);
                                 ui.vertical_centered(|ui| {
+                                    let display_code = format_display_code(&self.code);
                                     ui.label(
-                                        RichText::new(&self.code)
-                                            .font(FontId::monospace(20.0))
+                                        RichText::new(display_code)
+                                            .font(FontId::monospace(25.0))
                                             .strong()
                                             .color(p.text_primary),
                                     );
                                     ui.label(
-                                        RichText::new("One-time key · You still approve on screen")
+                                        RichText::new("Scan QR on phone · or enter 6-digit code")
                                             .size(10.5)
                                             .color(p.text_muted),
                                     );
@@ -1382,7 +1383,7 @@ impl eframe::App for OdinLinkApp {
                         ui.add_space(5.0);
                         ui.label(
                             RichText::new(
-                                "Paste the 2-minute key from your other computer's Odin Menu Bar (or `odin pair`).",
+                                "Enter the 6-digit code shown in Odin on your other computer.",
                             )
                             .size(11.5)
                             .color(p.text_secondary),
@@ -1391,27 +1392,27 @@ impl eframe::App for OdinLinkApp {
 
                         ui.add_enabled_ui(!is_busy && !is_done, |ui| {
                             ui.label(
-                                RichText::new("Pairing Key")
+                                RichText::new("6-Digit Code")
                                     .size(11.0)
                                     .strong()
                                     .color(p.text_primary),
                             );
                             let key_resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.code)
-                                    .hint_text("ODIN-482-K9P")
-                                    .font(FontId::monospace(13.0))
+                                    .hint_text("482 917")
+                                    .font(FontId::monospace(16.0))
                                     .desired_width(self.width - 36.0),
                             );
                             ui.add_space(6.0);
                             ui.label(
-                                RichText::new("Device Name")
+                                RichText::new("Device Name (optional)")
                                     .size(11.0)
                                     .strong()
                                     .color(p.text_primary),
                             );
                             let name_resp = ui.add(
                                 egui::TextEdit::singleline(&mut self.device_name)
-                                    .hint_text("e.g. linux, work-pc, studio-mac")
+                                    .hint_text("e.g. linux, work-pc")
                                     .desired_width(self.width - 36.0),
                             );
 
@@ -1486,6 +1487,15 @@ impl eframe::App for OdinLinkApp {
                         });
                     });
             });
+    }
+}
+
+fn format_display_code(code: &str) -> String {
+    let digits: String = code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    if digits.len() == 6 && digits.chars().all(|c| c.is_ascii_digit()) {
+        format!("{} {}", &digits[..3], &digits[3..])
+    } else {
+        code.trim().to_string()
     }
 }
 
