@@ -78,7 +78,25 @@ pub async fn run_headless_command(
     };
 
     #[cfg(all(unix, not(target_os = "macos")))]
-    let (mut cmd, sandboxed) = {
+    let (mut cmd, sandboxed) = if use_os_sandbox && Path::new("/usr/bin/bwrap").exists() {
+        let mut c = Command::new("/usr/bin/bwrap");
+        c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"])
+            .arg("--bind")
+            .arg(writable_root)
+            .arg(writable_root)
+            .args(["--unshare-ipc", "--unshare-uts", "--die-with-parent"]);
+        // Hide sensitive vault directories inside the Linux mount namespace
+        if let Some(home) = dirs_home() {
+            for rel in [".ssh", ".gnupg", ".aws", ".kube"] {
+                let p = home.join(rel);
+                if p.is_dir() {
+                    c.arg("--tmpfs").arg(p);
+                }
+            }
+        }
+        c.args(["--", "/bin/sh", "-c", command]);
+        (c, true)
+    } else {
         let _ = (writable_root, use_os_sandbox);
         let mut c = Command::new("/bin/sh");
         c.arg("-c").arg(command);
@@ -192,7 +210,7 @@ fn build_macos_seatbelt_profile(writable_root: &Path) -> String {
     )
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(unix)]
 fn dirs_home() -> Option<std::path::PathBuf> {
     std::env::var_os("HOME").map(std::path::PathBuf::from)
 }

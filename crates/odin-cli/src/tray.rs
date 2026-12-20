@@ -370,18 +370,24 @@ impl OdinTrayApp {
                         &cfg.device_token,
                     )
                     .await?;
+                    let qr_secret = odin_core::crypto::generate_qr_secret()?;
+                    self.engine
+                        .register_pairing_secret(&init.pairing_code, qr_secret.clone())
+                        .await;
                     self.engine.configure_relay(cfg).await?;
-                    Ok::<_, anyhow::Error>(init)
+                    Ok::<_, anyhow::Error>((init, qr_secret))
                 });
-                if let Ok(init) = res {
+                if let Ok((init, qr_secret)) = res {
                     copy_to_clipboard(&init.pairing_code);
-                    let full_url = if init.pair_url.contains("code=") {
+                    let base_url = if init.pair_url.contains("code=") {
                         init.pair_url.clone()
                     } else if init.pair_url.contains('?') {
                         format!("{}&code={}", init.pair_url, init.pairing_code)
                     } else {
                         format!("{}?code={}", init.pair_url, init.pairing_code)
                     };
+                    // `#s=` fragment NEVER leaves the phone browser (zero-knowledge to Cloudflare!)
+                    let full_url = format!("{base_url}#s={qr_secret}");
                     spawn_card_process(&[
                         "card".to_string(),
                         "--pair-code".to_string(),

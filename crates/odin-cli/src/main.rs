@@ -667,23 +667,41 @@ async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str) -> Result<
         anyhow::bail!("daemon failed to configure relay: {message}");
     }
 
-    let full_pair_url = if init.pair_url.contains("code=") {
+    let qr_secret = odin_core::crypto::generate_qr_secret()?;
+    let _ = odin_mcp::send_ipc_request(
+        socket_path,
+        &IpcRequest::RegisterPairingSecret {
+            pairing_code: init.pairing_code.clone(),
+            secret: qr_secret.clone(),
+        },
+    )
+    .await;
+
+    let base_url = if init.pair_url.contains("code=") {
         init.pair_url.clone()
     } else if init.pair_url.contains('?') {
         format!("{}&code={}", init.pair_url, init.pairing_code)
     } else {
         format!("{}?code={}", init.pair_url, init.pairing_code)
     };
+    let full_pair_url = format!("{base_url}#s={qr_secret}");
 
-    println!("◉ Odin Pairing Key (expires in {}s):\n", init.expires_in);
-    println!("    {}\n", init.pairing_code);
+    let pretty_code = if init.pairing_code.len() == 6
+        && init.pairing_code.chars().all(|c| c.is_ascii_digit())
+    {
+        format!("{} {}", &init.pairing_code[..3], &init.pairing_code[3..])
+    } else {
+        init.pairing_code.clone()
+    };
+
+    println!("◉ Odin End-to-End Encrypted Pairing Code (expires in {}s):\n", init.expires_in);
+    println!("    {}\n", pretty_code);
     if let Ok(qr) = odin_core::qr::QrCode::encode(full_pair_url.as_bytes()) {
         println!("{}", qr.to_terminal_unicode());
     }
-    println!("Scan the QR code above, or:");
+    println!("Scan the QR code above (End-to-End Encrypted AES-256-GCM), or:");
     println!("  • On another computer: Odin Menu Bar → Paired Devices → Link Another Computer…");
     println!("  • Or via CLI:          odin link {} --name <alias>", init.pairing_code);
-    println!("  • In a browser:        {}", full_pair_url);
     println!("  • Then approve on this machine (`odin pending` / `odin approve <id>` if headless).");
     println!("\nChatGPT / Remote MCP Endpoint: {}", init.mcp_url);
     println!("Device ID: {}", init.device_id);

@@ -2,7 +2,7 @@
   "manifest_version": "0.2",
   "name": "odin",
   "display_name": "Odin — AI Desktop Guardian",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Edit files and build projects safely with Focused Folders, Time-Based Leases, Secret Leak Shield, Auto-Undo, and compact Floating Ask-First Cards.",
   "author": {
     "name": "Fjallrot",

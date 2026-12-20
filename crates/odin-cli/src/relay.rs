@@ -61,11 +61,13 @@ struct PairClaimResponse {
     client_id: Option<String>,
     client_token: Option<String>,
     mcp_url: Option<String>,
+    server_pub_key: Option<String>,
     error: Option<String>,
 }
 
 /// Claims a 2-minute pairing code generated on another Odin machine (`odin pair`),
-/// waiting up to 95s while the remote user clicks "Approve Pairing" on that machine.
+/// performing an ephemeral ECDH P-256 + HKDF-SHA-256 handshake so all subsequent
+/// device-to-device traffic is End-to-End Encrypted (AES-256-GCM).
 pub async fn claim_pairing(
     relay_url: &str,
     pairing_code: &str,
@@ -74,6 +76,8 @@ pub async fn claim_pairing(
 ) -> Result<LinkedDevice> {
     let base = relay_url.trim_end_matches('/');
     let endpoint = format!("{base}/api/pair/claim");
+    let ecdh = odin_core::crypto::EphemeralEcdh::generate()?;
+    let client_pub_key = ecdh.public_key_b64();
 
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(95))
@@ -82,8 +86,10 @@ pub async fn claim_pairing(
     let resp = client
         .post(&endpoint)
         .json(&json!({
-            "pairing_code": pairing_code.trim().to_uppercase(),
+            "pairing_code": odin_core::crypto::normalize_code(pairing_code),
             "client_name": local_client_name,
+            "client_pub_key": client_pub_key,
+            "use_qr_secret": false,
         }))
         .send()
         .await
@@ -104,17 +110,26 @@ pub async fn claim_pairing(
         );
     }
 
+    let e2ee_key_b64 = match parsed.server_pub_key.as_deref() {
+        Some(server_pub) if !server_pub.is_empty() => {
+            let (key, _fp) = ecdh.derive_key(server_pub, pairing_code, None)?;
+            Some(key)
+        }
+        _ => None,
+    };
+
     Ok(LinkedDevice {
         name: alias.to_string(),
         mcp_url: parsed.mcp_url.context("relay omitted mcp_url")?,
         client_id: parsed.client_id.context("relay omitted client_id")?,
         client_token: parsed.client_token.context("relay omitted client_token")?,
         linked_at: Utc::now(),
+        e2ee_key_b64,
     })
 }
 
-/// Forwards an MCP `tools/call` securely over HTTPS to a linked remote Odin machine.
-/// The remote machine enforces its own Focused Folder, Leases, Vault, Auto-Undo & Ask-First cards.
+/// Forwards an MCP `tools/call` securely over HTTPS (and AES-256-GCM E2EE when negotiated)
+/// to a linked remote Odin machine.
 pub async fn forward_tool_to_linked_device(
     device: &LinkedDevice,
     tool: &str,
@@ -139,19 +154,34 @@ pub async fn forward_tool_to_linked_device(
         }
     });
 
+    let wire_body = match device.e2ee_key_b64.as_deref() {
+        Some(key) => serde_json::to_value(odin_core::crypto::encrypt_json(key, &rpc_body)?)?,
+        None => rpc_body,
+    };
+
     let resp = client
         .post(&device.mcp_url)
         .bearer_auth(&device.client_token)
-        .json(&rpc_body)
+        .json(&wire_body)
         .send()
         .await
         .with_context(|| format!("failed reaching linked device '{}' at {}", device.name, device.mcp_url))?;
 
     let status = resp.status();
-    let body: Value = resp
+    let raw_body: Value = resp
         .json()
         .await
         .with_context(|| format!("invalid JSON response from linked device '{}'", device.name))?;
+
+    let body = if let (Some(key), Some(env)) = (
+        device.e2ee_key_b64.as_deref(),
+        odin_core::crypto::E2eeEnvelope::from_value(&raw_body),
+    ) {
+        odin_core::crypto::decrypt_json(key, &env)
+            .with_context(|| format!("E2EE decryption failed from linked device '{}'", device.name))?
+    } else {
+        raw_body
+    };
 
     if !status.is_success() {
         let msg = body
@@ -371,15 +401,24 @@ async fn handle_relay_frame(engine: Arc<DaemonEngine>, text: String, out_tx: mps
                 .get("client_name")
                 .and_then(Value::as_str)
                 .unwrap_or("Remote AI Client");
+            let client_pub_key = msg.get("client_pub_key").and_then(Value::as_str);
+            let use_qr_secret = msg
+                .get("use_qr_secret")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
 
-            let reply = match engine.approve_remote_pairing(client_name, pairing_code).await {
-                Ok((client_id, client_token, token_hash)) => json!({
+            let reply = match engine
+                .approve_remote_pairing(client_name, pairing_code, client_pub_key, use_qr_secret)
+                .await
+            {
+                Ok((client_id, client_token, token_hash, server_pub_key)) => json!({
                     "type": "pair_response",
                     "req_id": req_id,
                     "approved": true,
                     "client_id": client_id,
                     "client_token": client_token,
                     "token_hash": token_hash,
+                    "server_pub_key": server_pub_key,
                 }),
                 Err(reason) => json!({
                     "type": "pair_response",
@@ -394,11 +433,14 @@ async fn handle_relay_frame(engine: Arc<DaemonEngine>, text: String, out_tx: mps
         "mcp_request" => {
             let client_id = msg.get("client_id").and_then(Value::as_str).unwrap_or("");
             let token_hash = msg.get("token_hash").and_then(Value::as_str).unwrap_or("");
-            let rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
-            let rpc_id = rpc.get("id").cloned().unwrap_or(Value::Null);
+            let raw_rpc = msg.get("rpc").cloned().unwrap_or(Value::Null);
+            let rpc_id = raw_rpc.get("id").cloned().unwrap_or(Value::Null);
 
-            // Local zero-trust verification: even if relay forwarded a call, revoked devices are blocked immediately
-            if !engine.verify_paired_client(client_id, token_hash).await {
+            // Local zero-trust verification: revoked or paused devices are blocked immediately
+            let Some(e2ee_key) = engine
+                .authenticate_paired_client(client_id, token_hash, false)
+                .await
+            else {
                 let err_resp = json!({
                     "type": "mcp_response",
                     "req_id": req_id,
@@ -407,19 +449,67 @@ async fn handle_relay_frame(engine: Arc<DaemonEngine>, text: String, out_tx: mps
                         "id": rpc_id,
                         "error": {
                             "code": -32001,
-                            "message": "Client pairing was revoked on Odin desktop"
+                            "message": "Client pairing was revoked or Odin is paused on desktop"
                         }
                     }
                 });
                 let _ = out_tx.send(err_resp.to_string()).await;
                 return;
-            }
+            };
 
-            let rpc_response = dispatch_remote_mcp(&engine, rpc).await;
+            let rpc = match e2ee_key.as_deref() {
+                Some(key) => {
+                    let Some(env) = odin_core::crypto::E2eeEnvelope::from_value(&raw_rpc) else {
+                        let err_resp = json!({
+                            "type": "mcp_response",
+                            "req_id": req_id,
+                            "rpc_response": {
+                                "jsonrpc": "2.0",
+                                "id": null,
+                                "error": {
+                                    "code": -32002,
+                                    "message": "End-to-End Encryption required for this paired device"
+                                }
+                            }
+                        });
+                        let _ = out_tx.send(err_resp.to_string()).await;
+                        return;
+                    };
+                    match odin_core::crypto::decrypt_json(key, &env) {
+                        Ok(plain) => plain,
+                        Err(e) => {
+                            let err_resp = json!({
+                                "type": "mcp_response",
+                                "req_id": req_id,
+                                "rpc_response": {
+                                    "jsonrpc": "2.0",
+                                    "id": null,
+                                    "error": {
+                                        "code": -32003,
+                                        "message": format!("E2EE decrypt failed: {e}")
+                                    }
+                                }
+                            });
+                            let _ = out_tx.send(err_resp.to_string()).await;
+                            return;
+                        }
+                    }
+                }
+                None => raw_rpc,
+            };
+
+            let plain_response = dispatch_remote_mcp(&engine, rpc).await;
+            let wire_response = match e2ee_key.as_deref() {
+                Some(key) => odin_core::crypto::encrypt_json(key, &plain_response)
+                    .and_then(|e| Ok(serde_json::to_value(e)?))
+                    .unwrap_or(plain_response),
+                None => plain_response,
+            };
+
             let reply = json!({
                 "type": "mcp_response",
                 "req_id": req_id,
-                "rpc_response": rpc_response,
+                "rpc_response": wire_response,
             });
             let _ = out_tx.send(reply.to_string()).await;
         }
@@ -428,7 +518,11 @@ async fn handle_relay_frame(engine: Arc<DaemonEngine>, text: String, out_tx: mps
             let client_id = msg.get("client_id").and_then(Value::as_str).unwrap_or("");
             let token_hash = msg.get("token_hash").and_then(Value::as_str).unwrap_or("");
 
-            if !engine.verify_paired_client(client_id, token_hash).await {
+            // Phone Remote stays authenticated even when Odin is PAUSED so user can tap Resume!
+            let Some(e2ee_key) = engine
+                .authenticate_paired_client(client_id, token_hash, true)
+                .await
+            else {
                 let reply = json!({
                     "type": "remote_response",
                     "req_id": req_id,
@@ -440,14 +534,53 @@ async fn handle_relay_frame(engine: Arc<DaemonEngine>, text: String, out_tx: mps
                 });
                 let _ = out_tx.send(reply.to_string()).await;
                 return;
-            }
+            };
 
-            let command = msg.get("command").cloned().unwrap_or_else(|| json!({}));
-            let payload = dispatch_remote_control(&engine, command).await;
+            let raw_cmd = msg.get("command").cloned().unwrap_or_else(|| json!({}));
+            let command = match e2ee_key.as_deref() {
+                Some(key) => {
+                    let Some(env) = odin_core::crypto::E2eeEnvelope::from_value(&raw_cmd) else {
+                        let reply = json!({
+                            "type": "remote_response",
+                            "req_id": req_id,
+                            "payload": {
+                                "ok": false,
+                                "error": "End-to-End Encryption required for this Phone Remote."
+                            }
+                        });
+                        let _ = out_tx.send(reply.to_string()).await;
+                        return;
+                    };
+                    match odin_core::crypto::decrypt_json(key, &env) {
+                        Ok(plain) => plain,
+                        Err(e) => {
+                            let reply = json!({
+                                "type": "remote_response",
+                                "req_id": req_id,
+                                "payload": {
+                                    "ok": false,
+                                    "error": format!("E2EE decrypt failed: {e}")
+                                }
+                            });
+                            let _ = out_tx.send(reply.to_string()).await;
+                            return;
+                        }
+                    }
+                }
+                None => raw_cmd,
+            };
+
+            let plain_payload = dispatch_remote_control(&engine, command).await;
+            let wire_payload = match e2ee_key.as_deref() {
+                Some(key) => odin_core::crypto::encrypt_json(key, &plain_payload)
+                    .and_then(|e| Ok(serde_json::to_value(e)?))
+                    .unwrap_or(plain_payload),
+                None => plain_payload,
+            };
             let reply = json!({
                 "type": "remote_response",
                 "req_id": req_id,
-                "payload": payload,
+                "payload": wire_payload,
             });
             let _ = out_tx.send(reply.to_string()).await;
         }

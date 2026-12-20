@@ -40,6 +40,7 @@ pub struct DaemonEngine {
     state: Mutex<PolicyState>,
     snapshots: SnapshotStore,
     pending: Mutex<HashMap<String, PendingEntry>>,
+    pairing_secrets: Mutex<HashMap<String, (String, std::time::Instant)>>,
     activity: Mutex<VecDeque<ActivityEntry>>,
     relay_connected: AtomicBool,
     revision: AtomicU64,
@@ -63,6 +64,7 @@ impl DaemonEngine {
             state: Mutex::new(state),
             snapshots,
             pending: Mutex::new(HashMap::new()),
+            pairing_secrets: Mutex::new(HashMap::new()),
             activity: Mutex::new(VecDeque::with_capacity(MAX_RECENT_ACTIVITY)),
             relay_connected: AtomicBool::new(false),
             revision: AtomicU64::new(1),
@@ -169,18 +171,41 @@ impl DaemonEngine {
             .cloned()
     }
 
-    pub async fn verify_paired_client(&self, client_id: &str, token_hash: &str) -> bool {
+    pub async fn register_pairing_secret(&self, pairing_code: &str, secret: String) {
+        let mut map = self.pairing_secrets.lock().await;
+        map.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(300));
+        let key = odin_core::crypto::normalize_code(pairing_code);
+        map.insert(key, (secret, std::time::Instant::now()));
+    }
+
+    async fn take_pairing_secret(&self, pairing_code: &str) -> Option<String> {
+        let mut map = self.pairing_secrets.lock().await;
+        map.retain(|_, (_, ts)| ts.elapsed() < Duration::from_secs(300));
+        let key = odin_core::crypto::normalize_code(pairing_code);
+        map.remove(&key).map(|(s, _)| s)
+    }
+
+    /// Authenticates a paired client by `(client_id, token_hash)`.
+    /// Returns `None` if invalid, expired, revoked, or paused (unless `allow_when_paused`).
+    /// Returns `Some(e2ee_key_b64)` on success.
+    pub async fn authenticate_paired_client(
+        &self,
+        client_id: &str,
+        token_hash: &str,
+        allow_when_paused: bool,
+    ) -> Option<Option<String>> {
         let mut st = self.state.lock().await;
         if st.prune_expired() {
             let _ = st.save(&self.state_file);
             self.bump_revision();
         }
-        if st.paused {
-            return false;
+        if st.paused && !allow_when_paused {
+            return None;
         }
         st.paired_clients
             .iter()
-            .any(|c| c.id == client_id && c.token_hash == token_hash)
+            .find(|c| c.id == client_id && c.token_hash == token_hash)
+            .map(|c| c.e2ee_key_b64.clone())
     }
 
     /// Triggers an Odin Floating Pairing Confirmation Card on the user's desktop.
@@ -189,22 +214,50 @@ impl DaemonEngine {
         &self,
         client_name: &str,
         pairing_code: &str,
-    ) -> Result<(String, String, String), String> {
+        peer_pub_b64: Option<&str>,
+        use_qr_secret: bool,
+    ) -> Result<(String, String, String, Option<String>), String> {
         if self.state.lock().await.paused {
             return Err("Odin is currently paused by the user".to_string());
         }
+
+        // Derive ephemeral ECDH P-256 + HKDF-SHA-256 E2EE key if peer supports E2EE
+        let qr_secret = if use_qr_secret {
+            self.take_pairing_secret(pairing_code).await
+        } else {
+            None
+        };
+        let e2ee_result = match peer_pub_b64 {
+            Some(peer_pub) if !peer_pub.trim().is_empty() => {
+                let ecdh = odin_core::crypto::EphemeralEcdh::generate()
+                    .map_err(|e| format!("E2EE keygen error: {e}"))?;
+                let server_pub = ecdh.public_key_b64();
+                let (key_b64, fingerprint) = ecdh
+                    .derive_key(peer_pub, pairing_code, qr_secret.as_deref())
+                    .map_err(|e| format!("E2EE handshake error: {e}"))?;
+                Some((key_b64, server_pub, fingerprint))
+            }
+            _ => None,
+        };
+
+        let security_note = match &e2ee_result {
+            Some((_, _, fp)) => format!(
+                "Security: End-to-End Encrypted (AES-256-GCM)\nSafety code: {fp}"
+            ),
+            None => "Security: TLS-encrypted (Standard OAuth MCP)".to_string(),
+        };
 
         let req = ApprovalRequest {
             request_id: Uuid::new_v4().to_string()[..8].to_string(),
             action: ActionKind::Pair,
             risk: RiskLevel::High,
             title: format!("Pair remote client: {client_name}"),
-            reason: format!("Remote AI \"{client_name}\" wants to pair with Odin"),
+            reason: format!("\"{client_name}\" wants to connect to Odin"),
             target_path: PathBuf::from(format!("Pairing code: {pairing_code}")),
             suggested_folder: PathBuf::from(client_name),
             command: None,
             preview: Some(format!(
-                "Client: {client_name}\nCode:   {pairing_code}\n\nPaired clients still obey your Focused Folder,\nVault denylist, Secret Shield & Ask-First cards."
+                "Client: {client_name}\nCode:   {pairing_code}\n{security_note}\n\nPaired devices still obey your Focused Folder,\nVault denylist, Secret Shield & Ask-First cards."
             )),
             allow_redacted_option: false,
             created_at: Utc::now(),
@@ -221,6 +274,10 @@ impl DaemonEngine {
                 let client_id = Uuid::new_v4().to_string()[..8].to_string();
                 let client_token = odin_core::generate_bearer_token();
                 let token_hash = odin_core::sha256_hex(&client_token);
+                let (e2ee_key_b64, server_pub_b64) = match e2ee_result {
+                    Some((k, pub_k, _)) => (Some(k), Some(pub_k)),
+                    None => (None, None),
+                };
                 let client = PairedClient {
                     id: client_id.clone(),
                     name: client_name.to_string(),
@@ -228,6 +285,7 @@ impl DaemonEngine {
                     created_at: Utc::now(),
                     expires_at: None,
                     read_only: false,
+                    e2ee_key_b64,
                 };
                 self.add_paired_client(client)
                     .await
@@ -240,7 +298,7 @@ impl DaemonEngine {
                     &format!("Approved pairing {client_id} (code {pairing_code})"),
                 )
                 .await;
-                Ok((client_id, client_token, token_hash))
+                Ok((client_id, client_token, token_hash, server_pub_b64))
             }
             ApprovalDecision::Deny { reason } => {
                 let msg = reason.unwrap_or_else(|| "Pairing denied by user in Odin".to_string());
@@ -753,6 +811,12 @@ impl DaemonEngine {
                     }).await?,
                     Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
                 }
+            }
+            IpcRequest::RegisterPairingSecret { pairing_code, secret } => {
+                self.register_pairing_secret(&pairing_code, secret).await;
+                send_frame(&mut write_half, &IpcResponse::Ok {
+                    message: "Pairing secret registered".to_string(),
+                }).await?;
             }
             IpcRequest::ListPendingApprovals => {
                 let requests = self.pending_approvals().await;

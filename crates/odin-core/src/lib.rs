@@ -1,3 +1,4 @@
+pub mod crypto;
 pub mod ipc;
 pub mod path_guard;
 pub mod policy;

@@ -62,12 +62,36 @@ function formatPairingCode(code: string): string {
   return code.trim().toUpperCase();
 }
 
+function securityHeaders(): Record<string, string> {
+  return {
+    "Strict-Transport-Security": "max-age=63072000; includeSubDomains; preload",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  };
+}
+
+function htmlResponse(html: string, status = 200): Response {
+  return new Response(html, {
+    status,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Content-Security-Policy":
+        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+      ...securityHeaders(),
+    },
+  });
+}
+
 function corsHeaders(extra: Record<string, string> = {}): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": "*",
     "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Session-Id",
     "Access-Control-Expose-Headers": "WWW-Authenticate, Mcp-Session-Id",
+    ...securityHeaders(),
     ...extra,
   };
 }
@@ -120,15 +144,11 @@ export default {
 
     if (path === "/" || path === "/pair") {
       const prefillCode = (url.searchParams.get("code") || "").trim().toUpperCase().slice(0, 24);
-      return new Response(renderPairPage(origin, prefillCode), {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      });
+      return htmlResponse(renderPairPage(origin, prefillCode));
     }
 
     if (path === "/remote") {
-      return new Response(renderRemoteAppPage(origin), {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      });
+      return htmlResponse(renderRemoteAppPage(origin));
     }
 
     if (path === "/remote-manifest.json") {
@@ -267,7 +287,7 @@ export default {
         if (info.client_name) displayName = info.client_name;
       }
 
-      return new Response(
+      return htmlResponse(
         renderOAuthPage({
           clientId,
           displayName,
@@ -275,8 +295,7 @@ export default {
           state,
           codeChallenge,
           codeChallengeMethod,
-        }),
-        { headers: { "Content-Type": "text/html; charset=utf-8" } }
+        })
       );
     }
 
@@ -306,6 +325,19 @@ export default {
       }
 
       const idxStub = env.PAIR_CODES.get(env.PAIR_CODES.idFromName("global"));
+      const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+      const rateRes = await idxStub.fetch("https://odin.internal/check-rate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip: clientIp }),
+      });
+      if (!rateRes.ok) {
+        return jsonResponse(
+          { error: "Too many pairing attempts — wait 1 minute and try again." },
+          429,
+          { "Retry-After": "60" }
+        );
+      }
       const lookupRes = await idxStub.fetch("https://odin.internal/consume", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -467,11 +499,13 @@ export default {
       });
     }
 
-    // 2. Manual `/pair` browser claim -> triggers floating card on user's Mac/PC
+    // 2. Manual `/pair`, Phone Remote, or `odin link` claim -> triggers floating card on user's Mac/PC
     if (path === "/api/pair/claim" && request.method === "POST") {
       const body = (await request.json().catch(() => null)) as {
         pairing_code?: string;
         client_name?: string;
+        client_pub_key?: string;
+        use_qr_secret?: boolean;
       } | null;
 
       const rawCode = normalizePairingCode(body?.pairing_code || "");
@@ -481,6 +515,20 @@ export default {
       }
 
       const idxStub = env.PAIR_CODES.get(env.PAIR_CODES.idFromName("global"));
+      const clientIp = request.headers.get("CF-Connecting-IP") || "unknown";
+      const rateRes = await idxStub.fetch("https://odin.internal/check-rate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip: clientIp }),
+      });
+      if (!rateRes.ok) {
+        return jsonResponse(
+          { error: "Too many pairing attempts — wait 1 minute and try again." },
+          429,
+          { "Retry-After": "60" }
+        );
+      }
+
       const lookupRes = await idxStub.fetch("https://odin.internal/consume", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -500,6 +548,8 @@ export default {
           device_id,
           pairing_code: rawCode,
           client_name: clientName,
+          client_pub_key: typeof body?.client_pub_key === "string" ? body.client_pub_key.slice(0, 200) : undefined,
+          use_qr_secret: Boolean(body?.use_qr_secret),
           mcp_url: `${origin}/mcp/${device_id}`,
         }),
       });
@@ -613,6 +663,22 @@ export class OdinPairIndex implements DurableObject {
         return jsonResponse({ error: "expired_or_invalid" }, 404);
       }
       return jsonResponse({ device_id: record.device_id });
+    }
+
+    if (url.pathname === "/check-rate" && request.method === "POST") {
+      const { ip } = (await request.json()) as { ip: string };
+      const key = `rl:${ip || "unknown"}`;
+      const now = Date.now();
+      const windowMs = 60_000;
+      const maxAttempts = 6;
+      const existing = (await this.state.storage.get<number[]>(key)) || [];
+      const recent = existing.filter((ts) => now - ts < windowMs);
+      if (recent.length >= maxAttempts) {
+        return jsonResponse({ error: "rate_limited" }, 429);
+      }
+      recent.push(now);
+      await this.state.storage.put(key, recent);
+      return jsonResponse({ ok: true });
     }
 
     if (url.pathname === "/oauth-register" && request.method === "POST") {
@@ -793,12 +859,15 @@ export class OdinDeviceRoom implements DurableObject {
     }
 
     if (url.pathname === "/claim-pair" && request.method === "POST") {
-      const { device_id, pairing_code, client_name, mcp_url } = (await request.json()) as {
-        device_id?: string;
-        pairing_code: string;
-        client_name: string;
-        mcp_url: string;
-      };
+      const { device_id, pairing_code, client_name, client_pub_key, use_qr_secret, mcp_url } =
+        (await request.json()) as {
+          device_id?: string;
+          pairing_code: string;
+          client_name: string;
+          client_pub_key?: string;
+          use_qr_secret?: boolean;
+          mcp_url: string;
+        };
       const reqId = crypto.randomUUID();
       try {
         const reply = (await this.sendToDeviceAndWait(
@@ -808,6 +877,8 @@ export class OdinDeviceRoom implements DurableObject {
             req_id: reqId,
             pairing_code,
             client_name,
+            client_pub_key,
+            use_qr_secret: Boolean(use_qr_secret),
           },
           90_000
         )) as {
@@ -816,6 +887,7 @@ export class OdinDeviceRoom implements DurableObject {
           client_id?: string;
           client_token?: string;
           token_hash?: string;
+          server_pub_key?: string | null;
         };
 
         if (!reply.approved || !reply.client_id || !reply.client_token || !reply.token_hash) {
@@ -837,6 +909,7 @@ export class OdinDeviceRoom implements DurableObject {
           device_id: device_id || "",
           client_id: reply.client_id,
           client_token: reply.client_token,
+          server_pub_key: reply.server_pub_key ?? null,
           mcp_url,
         });
       } catch (err) {
@@ -957,7 +1030,8 @@ export class OdinDeviceRoom implements DurableObject {
         );
       }
 
-      if (!("id" in rpcPayload) || (rpcPayload as { id?: unknown }).id === undefined) {
+      const isE2ee = (rpcPayload as { e2ee?: unknown }).e2ee === "v1";
+      if (!isE2ee && (!("id" in rpcPayload) || (rpcPayload as { id?: unknown }).id === undefined)) {
         return new Response(null, { status: 202, headers: corsHeaders() });
       }
 
@@ -1205,6 +1279,12 @@ function renderPairPage(_origin: string, prefillCode: string): string {
     </details>
   </div>
   <script>
+    ${WEBCRYPTO_E2EE_JS}
+    let qrSecret = '';
+    if (window.location.hash && window.location.hash.startsWith('#s=')) {
+      qrSecret = decodeURIComponent(window.location.hash.slice(3)).trim();
+      try { history.replaceState(null, '', window.location.pathname + window.location.search); } catch {}
+    }
     function detectPhoneLabel() {
       const ua = navigator.userAgent || '';
       if (/iPhone/i.test(ua)) return 'iPhone';
@@ -1234,22 +1314,29 @@ function renderPairPage(_origin: string, prefillCode: string): string {
       const devLabel = detectPhoneLabel();
       btn.disabled = true; btn.textContent = 'Click Approve on your computer…';
       try {
+        const ecdh = await startEcdh();
         const res = await fetch('/api/pair/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             pairing_code: code,
-            client_name: 'Odin Remote (' + devLabel + ')'
+            client_name: 'Odin Remote (' + devLabel + ')',
+            client_pub_key: ecdh.pubB64,
+            use_qr_secret: Boolean(qrSecret)
           })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Code expired — open Show Pairing Key & QR again.');
         const deviceId = data.device_id || (data.mcp_url || '').split('/mcp/')[1] || '';
         if (!deviceId || !data.client_token) throw new Error('Missing device credentials');
+        let e2eeKey = null;
+        if (data.server_pub_key) {
+          e2eeKey = await finishEcdh(ecdh.kp, data.server_pub_key, code, qrSecret);
+        }
         const list = JSON.parse(localStorage.getItem('odin_remote_devices') || '[]');
         const filtered = list.filter((d) => d.device_id !== deviceId);
         const label = filtered.length ? ('Computer ' + (filtered.length + 1)) : 'My Computer';
-        filtered.unshift({ device_id: deviceId, token: data.client_token, label });
+        filtered.unshift({ device_id: deviceId, token: data.client_token, label, e2ee_key: e2eeKey });
         localStorage.setItem('odin_remote_devices', JSON.stringify(filtered));
         localStorage.setItem('odin_remote_active', deviceId);
         window.location.href = '/remote';
@@ -1290,6 +1377,56 @@ function renderPairPage(_origin: string, prefillCode: string): string {
 </body>
 </html>`;
 }
+
+const WEBCRYPTO_E2EE_JS = `
+const ODIN_E2EE_INFO = new TextEncoder().encode('odin-e2ee-v1');
+const ODIN_E2EE_AAD = new TextEncoder().encode('odin-e2ee-v1');
+function b64Encode(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s);
+}
+function b64Decode(str) {
+  const bin = atob(str);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function startEcdh() {
+  const kp = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const rawPub = new Uint8Array(await crypto.subtle.exportKey('raw', kp.publicKey));
+  return { kp, pubB64: b64Encode(rawPub) };
+}
+async function finishEcdh(kp, serverPubB64, code, qrSecret) {
+  const normCode = code.trim().toUpperCase().replace(/[\\s-]+/g, '');
+  const saltBytes = new TextEncoder().encode('odin:' + normCode + ':' + (qrSecret || '').trim());
+  const peerKey = await crypto.subtle.importKey('raw', b64Decode(serverPubB64), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const sharedBits = await crypto.subtle.deriveBits({ name: 'ECDH', public: peerKey }, kp.privateKey, 256);
+  const hkdfBase = await crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveBits']);
+  const aesRaw = new Uint8Array(await crypto.subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: saltBytes, info: ODIN_E2EE_INFO },
+    hkdfBase,
+    256
+  ));
+  return b64Encode(aesRaw);
+}
+async function e2eeEncrypt(keyB64, obj) {
+  const key = await crypto.subtle.importKey('raw', b64Decode(keyB64), 'AES-GCM', false, ['encrypt']);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const pt = new TextEncoder().encode(JSON.stringify(obj));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: ODIN_E2EE_AAD }, key, pt));
+  return { e2ee: 'v1', iv: b64Encode(iv), ct: b64Encode(ct) };
+}
+async function e2eeDecrypt(keyB64, env) {
+  const key = await crypto.subtle.importKey('raw', b64Decode(keyB64), 'AES-GCM', false, ['decrypt']);
+  const pt = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: b64Decode(env.iv), additionalData: ODIN_E2EE_AAD },
+    key,
+    b64Decode(env.ct)
+  );
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+`;
 
 const ODIN_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <rect width="128" height="128" rx="28" fill="#111216"/>
@@ -1422,6 +1559,7 @@ function renderRemoteAppPage(_origin: string): string {
   <div id="toast" class="toast"></div>
 
   <script>
+    ${WEBCRYPTO_E2EE_JS}
     let devices = [];
     let activeId = '';
     let soundOn = localStorage.getItem('odin_remote_sound') !== 'off';
@@ -1547,38 +1685,53 @@ function renderRemoteAppPage(_origin: string): string {
       if (!code) { err.textContent = 'Enter your ODIN-XXX-YYY pairing key.'; return; }
       btn.disabled = true; btn.textContent = 'Approve on computer…';
       try {
+        const ecdh = await startEcdh();
         const res = await fetch('/api/pair/claim', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pairing_code: code, client_name: 'Phone Remote (' + label + ')' })
+          body: JSON.stringify({
+            pairing_code: code,
+            client_name: 'Odin Remote (' + label + ')',
+            client_pub_key: ecdh.pubB64,
+            use_qr_secret: false
+          })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Pairing failed');
         const deviceId = data.device_id || (data.mcp_url || '').split('/mcp/')[1] || '';
+        let e2eeKey = null;
+        if (data.server_pub_key) {
+          e2eeKey = await finishEcdh(ecdh.kp, data.server_pub_key, code, '');
+        }
         devices = devices.filter((d) => d.device_id !== deviceId);
-        devices.unshift({ device_id: deviceId, token: data.client_token, label });
+        devices.unshift({ device_id: deviceId, token: data.client_token, label, e2ee_key: e2eeKey });
         localStorage.setItem('odin_remote_devices', JSON.stringify(devices));
         showingPairForm = false;
         selectDevice(deviceId);
-        showToast('Paired ' + label + '!');
+        showToast(e2eeKey ? 'Connected (End-to-End Encrypted)!' : 'Connected!');
       } catch (e) {
         err.textContent = e.message;
-        btn.disabled = false; btn.textContent = 'Pair Computer';
+        btn.disabled = false; btn.textContent = 'Connect';
       }
     }
 
     async function remoteCall(command) {
       const dev = activeDevice();
       if (!dev) return null;
+      const wireBody = dev.e2ee_key ? await e2eeEncrypt(dev.e2ee_key, command) : command;
       const res = await fetch('/api/remote/' + encodeURIComponent(dev.device_id), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer ' + dev.token
         },
-        body: JSON.stringify(command)
+        body: JSON.stringify(wireBody)
       });
-      return res.json();
+      const raw = await res.json();
+      if (raw && raw.e2ee === 'v1' && dev.e2ee_key) {
+        return e2eeDecrypt(dev.e2ee_key, raw);
+      }
+      return raw;
     }
 
     async function sendDecision(reqId, decision) {
@@ -1662,7 +1815,7 @@ function renderRemoteAppPage(_origin: string): string {
         html +=
           '<div class="card">' +
             '<div class="row">' +
-              '<strong>' + esc(dev.label) + '</strong>' +
+              '<strong>' + esc(dev.label) + (dev.e2ee_key ? ' <span class="badge Low" style="margin-left:4px;">🔒 E2EE</span>' : '') + '</strong>' +
               '<span class="badge ' + (data.paused ? 'Critical' : 'Low') + '">' + (data.paused ? 'PAUSED' : 'WATCHING') + '</span>' +
             '</div>' +
             '<p class="meta" style="margin:8px 0 0;">' +

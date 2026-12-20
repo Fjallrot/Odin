@@ -113,6 +113,10 @@ pub enum IpcRequest {
     UnlinkDevice {
         name: Option<String>,
     },
+    RegisterPairingSecret {
+        pairing_code: String,
+        secret: String,
+    },
     ListPendingApprovals,
     Shutdown,
 }

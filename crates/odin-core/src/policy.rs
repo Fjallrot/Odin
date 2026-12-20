@@ -223,6 +223,10 @@ pub struct PairedClient {
     pub expires_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub read_only: bool,
+    /// Optional 256-bit AES-GCM E2EE key (Base64) derived via ECDH P-256 + HKDF-SHA-256.
+    /// Never leaves the user's own devices; Cloudflare Relay only sees opaque ciphertext.
+    #[serde(default)]
+    pub e2ee_key_b64: Option<String>,
 }
 
 impl PairedClient {
@@ -250,6 +254,9 @@ pub struct LinkedDevice {
     pub client_id: String,
     pub client_token: String,
     pub linked_at: DateTime<Utc>,
+    /// Optional 256-bit AES-GCM E2EE key (Base64) shared directly with the remote Odin machine.
+    #[serde(default)]
+    pub e2ee_key_b64: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
