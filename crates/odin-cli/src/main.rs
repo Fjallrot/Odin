@@ -64,14 +64,29 @@ enum Commands {
         #[arg(long)]
         no_auto_spawn: bool,
     },
-    /// Launch a compact floating Ask-First card (normally spawned automatically by the daemon)
+    /// Launch a compact floating Odin card (Ask-First, Pairing QR, or Link Computer)
     Card {
         /// Pending approval request ID
         #[arg(long)]
         request_id: Option<String>,
-        /// Show a live preview of the floating card without connecting to a daemon
+        /// Show a live preview of the floating Ask-First card without connecting to a daemon
         #[arg(long)]
         demo: bool,
+        /// Display a floating Pairing Key & QR card for this code
+        #[arg(long)]
+        pair_code: Option<String>,
+        /// Pairing URL encoded into the QR code
+        #[arg(long)]
+        pair_url: Option<String>,
+        /// Pairing key lifetime in seconds
+        #[arg(long, default_value_t = 120)]
+        expires_in: u64,
+        /// Display the floating "Link Another Computer" card
+        #[arg(long)]
+        link: bool,
+        /// Cloudflare Worker relay base URL (used with --link)
+        #[arg(long, default_value = "https://odin-relay.fjallrot.com")]
+        relay: String,
     },
     /// Focus Odin on a single folder (gives AI full access inside that folder only)
     Focus { path: PathBuf },
@@ -190,13 +205,65 @@ fn main() -> Result<()> {
     };
 
     match cli.command {
-        Commands::Card { request_id, demo } => {
+        Commands::Card {
+            request_id,
+            demo,
+            pair_code,
+            pair_url,
+            expires_in,
+            link,
+            relay,
+        } => {
             if demo {
                 let decision = odin_card::run_demo_card()?;
                 println!("Demo decision: {decision:?}");
                 return Ok(());
             }
-            let req_id = request_id.context("--request-id is required unless --demo is set")?;
+            if let Some(code) = pair_code {
+                let url = pair_url.unwrap_or_else(|| {
+                    format!(
+                        "{}/pair?code={}",
+                        relay.trim_end_matches('/'),
+                        code.trim().to_uppercase()
+                    )
+                });
+                odin_card::run_pair_qr_card(&code, &url, expires_in)?;
+                return Ok(());
+            }
+            if link {
+                let default_code = read_clipboard_pairing_code();
+                let sock = socket_path.clone();
+                let relay_base = relay.clone();
+                odin_card::run_link_device_card(default_code, move |code, alias| {
+                    let alias = alias.trim().to_string();
+                    if alias.is_empty() || alias.eq_ignore_ascii_case("local") {
+                        anyhow::bail!("Device name must not be empty or 'local'");
+                    }
+                    let host_label = std::env::var("USER")
+                        .map(|u| format!("Odin on {u}'s machine"))
+                        .unwrap_or_else(|_| "Odin Linked Device".to_string());
+                    let rt = tokio::runtime::Runtime::new()?;
+                    rt.block_on(async {
+                        let linked =
+                            relay::claim_pairing(&relay_base, &code, &host_label, &alias).await?;
+                        let resp = odin_mcp::send_ipc_request(
+                            &sock,
+                            &IpcRequest::LinkDevice { device: linked },
+                        )
+                        .await?;
+                        if let IpcResponse::Error { message } = resp {
+                            anyhow::bail!(message);
+                        }
+                        Ok(format!(
+                            "Linked '{alias}'! AI can now target device \"{alias}\"."
+                        ))
+                    })
+                })?;
+                return Ok(());
+            }
+            let req_id = request_id.context(
+                "--request-id is required unless --demo, --pair-code, or --link is set",
+            )?;
             odin_card::run_floating_card(&socket_path, &req_id)?;
             return Ok(());
         }
@@ -600,15 +667,63 @@ async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str) -> Result<
         anyhow::bail!("daemon failed to configure relay: {message}");
     }
 
-    println!("◉ Odin Pairing Code (expires in {}s):\n", init.expires_in);
+    let full_pair_url = if init.pair_url.contains("code=") {
+        init.pair_url.clone()
+    } else if init.pair_url.contains('?') {
+        format!("{}&code={}", init.pair_url, init.pairing_code)
+    } else {
+        format!("{}?code={}", init.pair_url, init.pairing_code)
+    };
+
+    println!("◉ Odin Pairing Key (expires in {}s):\n", init.expires_in);
     println!("    {}\n", init.pairing_code);
-    println!("1. Open:  {}", init.pair_url);
-    println!("2. Enter the pairing code above and click \"Request Pairing\".");
-    println!("3. Click \"Approve Pairing\" on the floating Odin card that appears on your desktop.");
-    println!("\nYour ChatGPT / Remote MCP Endpoint:");
-    println!("  {}", init.mcp_url);
-    println!("\nDevice ID: {}", init.device_id);
+    if let Ok(qr) = odin_core::qr::QrCode::encode(full_pair_url.as_bytes()) {
+        println!("{}", qr.to_terminal_unicode());
+    }
+    println!("Scan the QR code above, or:");
+    println!("  • On another computer: Odin Menu Bar → Paired Devices → Link Another Computer…");
+    println!("  • Or via CLI:          odin link {} --name <alias>", init.pairing_code);
+    println!("  • In a browser:        {}", full_pair_url);
+    println!("  • Then approve on this machine (`odin pending` / `odin approve <id>` if headless).");
+    println!("\nChatGPT / Remote MCP Endpoint: {}", init.mcp_url);
+    println!("Device ID: {}", init.device_id);
     Ok(())
+}
+
+/// Checks if the user's clipboard already holds an `ODIN-XXX-YYY` pairing key so the
+/// "Link Another Computer" card can pre-fill it automatically.
+fn read_clipboard_pairing_code() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    let raw = std::process::Command::new("pbpaste")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+
+    #[cfg(target_os = "windows")]
+    let raw = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", "Get-Clipboard"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let raw: Option<String> = None;
+
+    raw.and_then(|s| {
+        let up = s.trim().to_uppercase();
+        if up.starts_with("ODIN-") && up.len() <= 24 {
+            Some(up)
+        } else {
+            None
+        }
+    })
 }
 
 const EMBEDDED_LOGO_SVG: &str =

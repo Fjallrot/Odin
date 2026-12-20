@@ -18,6 +18,7 @@ enum TrayAction {
     QuickLease(i64),
     RevokeLease(String),
     PairRemote,
+    LinkComputer,
     UnpairClient(Option<String>),
     UnlinkDevice(Option<String>),
     UndoSnapshot(String),
@@ -198,13 +199,15 @@ impl OdinTrayApp {
         let _ = menu.append(&undo_sub);
 
         // Paired Remote Devices submenu
-        let paired_sub = Submenu::new(
-            format!("Paired Devices ({})", status.state.paired_clients.len()),
-            true,
-        );
-        let pair_now = MenuItem::new("Pair Remote AI (ChatGPT)…", true, None);
+        let total_devices = status.state.paired_clients.len() + status.state.linked_devices.len();
+        let paired_sub = Submenu::new(format!("Paired Devices ({total_devices})"), true);
+        let pair_now = MenuItem::new("Show Pairing Key & QR…", true, None);
         actions.insert(pair_now.id().clone(), TrayAction::PairRemote);
         let _ = paired_sub.append(&pair_now);
+
+        let link_now = MenuItem::new("Link Another Computer…", true, None);
+        actions.insert(link_now.id().clone(), TrayAction::LinkComputer);
+        let _ = paired_sub.append(&link_now);
 
         if let Some((code, created)) = &self.last_pair_code {
             if created.elapsed() < Duration::from_secs(120) {
@@ -372,9 +375,27 @@ impl OdinTrayApp {
                 });
                 if let Ok(init) = res {
                     copy_to_clipboard(&init.pairing_code);
-                    open_url_in_browser(&init.pair_url);
+                    let full_url = if init.pair_url.contains("code=") {
+                        init.pair_url.clone()
+                    } else if init.pair_url.contains('?') {
+                        format!("{}&code={}", init.pair_url, init.pairing_code)
+                    } else {
+                        format!("{}?code={}", init.pair_url, init.pairing_code)
+                    };
+                    spawn_card_process(&[
+                        "card".to_string(),
+                        "--pair-code".to_string(),
+                        init.pairing_code.clone(),
+                        "--pair-url".to_string(),
+                        full_url,
+                        "--expires-in".to_string(),
+                        init.expires_in.to_string(),
+                    ]);
                     self.last_pair_code = Some((init.pairing_code, Instant::now()));
                 }
+            }
+            TrayAction::LinkComputer => {
+                spawn_card_process(&["card".to_string(), "--link".to_string()]);
             }
             TrayAction::UnpairClient(id) => {
                 let _ = self
@@ -426,20 +447,7 @@ impl OdinTrayApp {
                 let _ = self.rt_handle.block_on(self.engine.revoke_all());
             }
             TrayAction::TestCard => {
-                if let Ok(exe) = std::env::current_exe() {
-                    let mut cmd = std::process::Command::new(exe);
-                    cmd.args(["card", "--demo"])
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null());
-                    #[cfg(windows)]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                        cmd.creation_flags(CREATE_NO_WINDOW);
-                    }
-                    let _ = cmd.spawn();
-                }
+                spawn_card_process(&["card".to_string(), "--demo".to_string()]);
             }
             TrayAction::Quit => {
                 self.engine.request_shutdown();
@@ -548,22 +556,19 @@ fn copy_to_clipboard(text: &str) {
     }
 }
 
-fn open_url_in_browser(url: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+fn spawn_card_process(args: &[String]) {
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let _ = cmd.spawn();
     }
 }

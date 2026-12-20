@@ -73,8 +73,8 @@ odin focus ~/code/my-project        # Give AI full access inside one folder
 odin lease ~/Downloads -m 15        # 15-minute read/write agreement
 odin status                         # Inspect focus, leases, and recent activity
 odin undo                           # Restore the last file changed by AI
-odin pair                           # Mint a 2-min code for ChatGPT Web / remote linking
-odin link ODIN-482-K9P -n linux     # Link another computer running Odin (Mac <-> Linux <-> Windows)
+odin pair                           # Mint a 2-min key + scannable QR code (or Menu Bar → Show Pairing Key & QR…)
+odin link ODIN-482-K9P -n linux     # Link another computer (or Menu Bar → Link Another Computer…)
 odin unlink linux                   # Remove a linked remote device
 odin pending / odin approve <id>    # Approve requests from terminal on headless Linux servers
 odin devices                        # View paired inbound clients & linked outbound devices

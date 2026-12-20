@@ -1,6 +1,7 @@
 pub mod ipc;
 pub mod path_guard;
 pub mod policy;
+pub mod qr;
 pub mod secrets;
 pub mod snapshots;
 pub mod transport;

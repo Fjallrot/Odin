@@ -105,7 +105,8 @@ export default {
     const origin = url.origin;
 
     if (path === "/" || path === "/pair") {
-      return new Response(PAIR_PAGE_HTML, {
+      const prefillCode = (url.searchParams.get("code") || "").trim().toUpperCase().slice(0, 24);
+      return new Response(renderPairPage(origin, prefillCode), {
         headers: { "Content-Type": "text/html; charset=utf-8" },
       });
     }
@@ -941,7 +942,7 @@ function renderOAuthPage(opts: {
 <body>
   <div class="box">
     <h1>◉ Connect ${safeName} to Odin</h1>
-    <p>Run <code>odin pair</code> on your computer, enter the 2-minute code below, and click <strong>Approve Pairing</strong> on the floating card on your screen.</p>
+    <p>Open <strong>Odin Menu Bar → Paired Devices → Show Pairing Key &amp; QR…</strong> (or run <code>odin pair</code>), enter the 2-minute key below, and click <strong>Approve Pairing</strong> on the floating card on your screen.</p>
     <label for="code">Odin Pairing Code</label>
     <input id="code" placeholder="ODIN-482-K9P" autocomplete="off" autofocus />
     <button id="btn" onclick="submitPair()">Pair &amp; Connect ${safeName}</button>
@@ -978,7 +979,23 @@ function renderOAuthPage(opts: {
 </html>`;
 }
 
-const PAIR_PAGE_HTML = `<!DOCTYPE html>
+function renderPairPage(origin: string, prefillCode: string): string {
+  const safeCode = escapeHtml(prefillCode);
+  const qrBlock = prefillCode
+    ? (() => {
+        const pairUrl = `${origin}/pair?code=${encodeURIComponent(prefillCode)}`;
+        const svg = encodeQrSvg(pairUrl);
+        return `
+    <div class="qr-card">
+      ${svg}
+      <div class="qr-key">${safeCode}</div>
+      <div class="qr-sub">Scan with your phone or copy this 2-minute key</div>
+      <button type="button" class="btn-secondary" onclick="copyKey('${safeCode}')">Copy Pairing Key</button>
+    </div>`;
+      })()
+    : "";
+
+  return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -1012,6 +1029,23 @@ const PAIR_PAGE_HTML = `<!DOCTYPE html>
       padding: 12px; border-radius: 10px; border: 1px solid var(--border);
       font-size: 0.84rem; margin-bottom: 16px; line-height: 1.5;
     }
+    .qr-card {
+      text-align: center; padding: 16px; margin-bottom: 18px;
+      border-radius: 12px; border: 1px solid var(--border);
+    }
+    .qr-card svg {
+      width: 184px; height: 184px; background: #ffffff; padding: 10px;
+      border-radius: 10px; display: block; margin: 0 auto 10px;
+    }
+    .qr-key {
+      font-family: ui-monospace, Menlo, monospace; font-size: 1.35rem;
+      font-weight: 700; letter-spacing: 0.04em; margin-bottom: 4px;
+    }
+    .qr-sub { font-size: 0.8rem; color: var(--muted); margin-bottom: 10px; }
+    .btn-secondary {
+      background: transparent; color: var(--accent);
+      border: 1px solid var(--border); width: auto; padding: 7px 14px; font-size: 0.84rem;
+    }
     code { font-family: ui-monospace, Menlo, monospace; }
     label { display: block; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px; }
     input {
@@ -1035,15 +1069,16 @@ const PAIR_PAGE_HTML = `<!DOCTYPE html>
 <body>
   <div class="box">
     <h1>◉ Pair Remote AI with Odin</h1>
+    ${qrBlock}
     <div class="tip">
       <strong>Using ChatGPT?</strong><br>
       In ChatGPT → <strong>Settings → Apps &amp; Connectors → Developer Mode → Create</strong>, paste:<br>
       <code>https://odin-relay.fjallrot.com/mcp</code><br>
       Select <strong>OAuth</strong> — ChatGPT will open the pairing screen automatically!
     </div>
-    <p>For manual Bearer-token MCP clients, enter your 2-minute code from <code>odin pair</code> below:</p>
-    <label for="code">Pairing Code</label>
-    <input id="code" placeholder="ODIN-482-K9P" autocomplete="off" />
+    <p>For manual Bearer-token MCP clients, enter your 2-minute key from <strong>Odin Menu Bar → Show Pairing Key &amp; QR</strong>:</p>
+    <label for="code">Pairing Key</label>
+    <input id="code" value="${safeCode}" placeholder="ODIN-482-K9P" autocomplete="off" />
     <label for="name">Client Name</label>
     <input id="name" value="Remote MCP Client" />
     <button id="btn" onclick="claim()">Request Pairing</button>
@@ -1051,6 +1086,9 @@ const PAIR_PAGE_HTML = `<!DOCTYPE html>
     <div id="out" class="out"></div>
   </div>
   <script>
+    function copyKey(key) {
+      if (navigator.clipboard) navigator.clipboard.writeText(key);
+    }
     async function claim() {
       const btn = document.getElementById('btn');
       const err = document.getElementById('err');
@@ -1082,3 +1120,169 @@ const PAIR_PAGE_HTML = `<!DOCTYPE html>
   </script>
 </body>
 </html>`;
+}
+
+// Self-contained ISO/IEC 18004 QR Code SVG generator (Byte mode, EC Level L, Versions 1-6).
+function encodeQrSvg(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  const specs = [
+    { size: 21, dcw: 19, ec: 7, blocks: 1, align: [] as number[] },
+    { size: 25, dcw: 34, ec: 10, blocks: 1, align: [6, 18] },
+    { size: 29, dcw: 55, ec: 15, blocks: 1, align: [6, 22] },
+    { size: 33, dcw: 80, ec: 20, blocks: 1, align: [6, 26] },
+    { size: 37, dcw: 108, ec: 26, blocks: 1, align: [6, 30] },
+    { size: 41, dcw: 136, ec: 18, blocks: 2, align: [6, 34] },
+  ];
+  const spec = specs.find((s) => s.dcw * 8 >= 12 + bytes.length * 8);
+  if (!spec) return "";
+
+  const bits: number[] = [];
+  const push = (v: number, n: number) => {
+    for (let i = n - 1; i >= 0; i--) bits.push((v >> i) & 1);
+  };
+  push(0b0100, 4);
+  push(bytes.length, 8);
+  for (const b of bytes) push(b, 8);
+  const term = Math.min(4, spec.dcw * 8 - bits.length);
+  for (let i = 0; i < term; i++) bits.push(0);
+  while (bits.length % 8 !== 0) bits.push(0);
+
+  const dcw: number[] = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let b = 0;
+    for (let j = 0; j < 8; j++) b = (b << 1) | bits[i + j];
+    dcw.push(b);
+  }
+  for (let i = 0; dcw.length < spec.dcw; i++) dcw.push(i % 2 === 0 ? 0xec : 0x11);
+
+  const gfMul = (x: number, y: number): number => {
+    let acc = 0;
+    for (let i = 0; i < 8; i++) {
+      if (y & 1) acc ^= x;
+      const hi = x & 0x80;
+      x = (x << 1) & 0xff;
+      if (hi) x ^= 0x1d;
+      y >>= 1;
+    }
+    return acc;
+  };
+  const poly = new Array(spec.ec).fill(0);
+  poly[spec.ec - 1] = 1;
+  let root = 1;
+  for (let i = 0; i < spec.ec; i++) {
+    for (let j = 0; j < spec.ec; j++) {
+      poly[j] = gfMul(poly[j], root);
+      if (j + 1 < spec.ec) poly[j] ^= poly[j + 1];
+    }
+    root = gfMul(root, 2);
+  }
+  const rsRem = (data: number[]) => {
+    const rem = new Array(spec.ec).fill(0);
+    for (const b of data) {
+      const factor = b ^ rem[0];
+      rem.shift();
+      rem.push(0);
+      for (let j = 0; j < spec.ec; j++) rem[j] ^= gfMul(poly[j], factor);
+    }
+    return rem;
+  };
+
+  const bLen = spec.dcw / spec.blocks;
+  const dBlocks: number[][] = [];
+  const eBlocks: number[][] = [];
+  for (let b = 0; b < spec.blocks; b++) {
+    const sl = dcw.slice(b * bLen, (b + 1) * bLen);
+    dBlocks.push(sl);
+    eBlocks.push(rsRem(sl));
+  }
+  const allCw: number[] = [];
+  for (let i = 0; i < bLen; i++) for (const bl of dBlocks) allCw.push(bl[i]);
+  for (let i = 0; i < spec.ec; i++) for (const bl of eBlocks) allCw.push(bl[i]);
+
+  const size = spec.size;
+  const grid = new Uint8Array(size * size);
+  const func = new Uint8Array(size * size);
+  const setF = (x: number, y: number, d: boolean) => {
+    grid[y * size + x] = d ? 1 : 0;
+    func[y * size + x] = 1;
+  };
+  for (let i = 0; i < size; i++) {
+    setF(i, 6, i % 2 === 0);
+    setF(6, i, i % 2 === 0);
+  }
+  for (const [fx, fy] of [
+    [0, 0],
+    [size - 7, 0],
+    [0, size - 7],
+  ]) {
+    for (let dy = -1; dy <= 7; dy++) {
+      for (let dx = -1; dx <= 7; dx++) {
+        const x = fx + dx,
+          y = fy + dy;
+        if (x >= 0 && y >= 0 && x < size && y < size) {
+          const dist = Math.max(Math.abs(dx - 3), Math.abs(dy - 3));
+          setF(x, y, dist !== 2 && dist !== 4);
+        }
+      }
+    }
+  }
+  for (const cy of spec.align) {
+    for (const cx of spec.align) {
+      if ((cx < 9 && cy < 9) || (cx < 9 && cy >= size - 8) || (cx >= size - 8 && cy < 9)) continue;
+      for (let dy = -2; dy <= 2; dy++) {
+        for (let dx = -2; dx <= 2; dx++) {
+          setF(cx + dx, cy + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+        }
+      }
+    }
+  }
+  for (let i = 0; i <= 8; i++) {
+    func[8 * size + i] = 1;
+    func[i * size + 8] = 1;
+  }
+  for (let i = 0; i < 8; i++) func[8 * size + (size - 1 - i)] = 1;
+  for (let i = 0; i < 7; i++) func[(size - 1 - i) * size + 8] = 1;
+  setF(8, size - 8, true);
+
+  let bitIdx = 0;
+  let upward = true;
+  for (let x = size - 1; x >= 1; x -= 2) {
+    if (x === 6) x--;
+    for (let s = 0; s < size; s++) {
+      const y = upward ? size - 1 - s : s;
+      for (let dx = 0; dx < 2; dx++) {
+        const cx = x - dx;
+        if (!func[y * size + cx]) {
+          const d = bitIdx < allCw.length * 8 ? (allCw[bitIdx >> 3] >> (7 - (bitIdx & 7))) & 1 : 0;
+          grid[y * size + cx] = d;
+          bitIdx++;
+        }
+      }
+    }
+    upward = !upward;
+  }
+
+  // Apply mask 0 ((y + x) % 2 === 0) with ISO EC-L format bits 0x77C4
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (!func[y * size + x] && (y + x) % 2 === 0) grid[y * size + x] ^= 1;
+    }
+  }
+  const fmt = 0x77c4;
+  const fbit = (p: number) => (fmt >> p) & 1;
+  for (let i = 0; i < 6; i++) grid[8 * size + i] = fbit(14 - i);
+  grid[8 * size + 7] = fbit(8);
+  grid[8 * size + 8] = fbit(7);
+  grid[7 * size + 8] = fbit(6);
+  for (let i = 0; i < 6; i++) grid[(5 - i) * size + 8] = fbit(5 - i);
+  for (let i = 0; i < 7; i++) grid[(size - 1 - i) * size + 8] = fbit(14 - i);
+  for (let i = 0; i < 8; i++) grid[8 * size + (size - 8 + i)] = fbit(7 - i);
+
+  let rects = "";
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if (grid[y * size + x]) rects += `<rect x="${x}" y="${y}" width="1" height="1"/>`;
+    }
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><g fill="#121216">${rects}</g></svg>`;
+}

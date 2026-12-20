@@ -868,3 +868,634 @@ fn compact_path(path: &str, max_chars: usize) -> String {
     let tail: String = chars[chars.len() - (max_chars - 1)..].iter().collect();
     format!("…{tail}")
 }
+
+/// Displays a compact floating Pairing Card with a scannable QR code, copyable `ODIN-XXX-YYY` key,
+/// and live 2-minute countdown.
+pub fn run_pair_qr_card(code: &str, pair_url: &str, expires_in_secs: u64) -> Result<()> {
+    let qr = odin_core::qr::QrCode::encode(pair_url.as_bytes())?;
+    let initial_dark = detect_initial_dark_mode();
+    let system_accent = SystemAccent::detect();
+    let width = 344.0;
+    let height = 414.0;
+
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Odin — Pair / Link")
+        .with_inner_size([width, height])
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        .with_always_on_top()
+        .with_active(true);
+
+    let mut native_options = eframe::NativeOptions {
+        viewport,
+        centered: false,
+        ..Default::default()
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        native_options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_activation_policy(ActivationPolicy::Accessory);
+        }));
+    }
+
+    let code = code.to_string();
+    let pair_url = pair_url.to_string();
+
+    eframe::run_native(
+        "Odin Pair QR",
+        native_options,
+        Box::new(move |cc| {
+            let dark = match cc.egui_ctx.system_theme() {
+                Some(egui::Theme::Dark) => true,
+                Some(egui::Theme::Light) => false,
+                None => initial_dark,
+            };
+            let palette = PlatformPalette::from_mode(dark, system_accent);
+            configure_theme(&cc.egui_ctx, palette);
+            Ok(Box::new(OdinPairQrApp {
+                qr,
+                code,
+                pair_url,
+                started_at: std::time::Instant::now(),
+                expires_in_secs,
+                copied_at: None,
+                positioned: false,
+                width,
+                system_accent,
+                current_dark: dark,
+            }))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("failed to launch Odin pairing QR card: {e}"))?;
+
+    Ok(())
+}
+
+struct OdinPairQrApp {
+    qr: odin_core::qr::QrCode,
+    code: String,
+    pair_url: String,
+    started_at: std::time::Instant,
+    expires_in_secs: u64,
+    copied_at: Option<std::time::Instant>,
+    positioned: bool,
+    width: f32,
+    system_accent: SystemAccent,
+    current_dark: bool,
+}
+
+impl eframe::App for OdinPairQrApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(sys_theme) = ctx.system_theme() {
+            let is_dark = matches!(sys_theme, egui::Theme::Dark);
+            if is_dark != self.current_dark {
+                self.current_dark = is_dark;
+                let p = PlatformPalette::from_mode(self.current_dark, self.system_accent);
+                configure_theme(ctx, p);
+            }
+        }
+
+        if !self.positioned {
+            if let Some(monitor_size) = ctx.input(|i| i.viewport().monitor_size) {
+                let x = (monitor_size.x - self.width - 16.0).max(16.0);
+                let y = 42.0;
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+                self.positioned = true;
+            }
+        }
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+
+        let elapsed = self.started_at.elapsed().as_secs();
+        let remaining = self.expires_in_secs.saturating_sub(elapsed);
+        let p = PlatformPalette::from_mode(self.current_dark, self.system_accent);
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(ctx, |ui| {
+                Frame::NONE
+                    .fill(p.card_bg)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0_f32, p.surface_border))
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(self.width - 32.0);
+
+                        let header_resp = ui
+                            .horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("◉ ODIN — PAIR / LINK")
+                                        .font(FontId::proportional(12.0))
+                                        .strong()
+                                        .color(p.accent),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (badge_txt, badge_col) = if remaining == 0 {
+                                            ("EXPIRED".to_string(), p.deny_bg)
+                                        } else {
+                                            (
+                                                format!("{}:{:02}", remaining / 60, remaining % 60),
+                                                p.accent,
+                                            )
+                                        };
+                                        Frame::NONE
+                                            .fill(blend(
+                                                p.card_bg,
+                                                badge_col,
+                                                if p.dark { 0.22 } else { 0.14 },
+                                            ))
+                                            .corner_radius(CornerRadius::same(5))
+                                            .inner_margin(Margin::symmetric(6, 2))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(badge_txt)
+                                                        .font(FontId::monospace(10.5))
+                                                        .strong()
+                                                        .color(badge_col),
+                                                );
+                                            });
+                                    },
+                                );
+                            })
+                            .response;
+
+                        if header_resp.interact(egui::Sense::drag()).drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Scan with your phone, or paste this key into ChatGPT or another computer running Odin.",
+                            )
+                            .size(11.5)
+                            .color(p.text_secondary),
+                        );
+
+                        ui.add_space(10.0);
+
+                        // Centered crisp QR Code on pure-white quiet zone
+                        ui.vertical_centered(|ui| {
+                            let qr_px = 188.0_f32;
+                            let quiet_px = 12.0_f32;
+                            let box_px = qr_px + quiet_px * 2.0;
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(box_px), egui::Sense::hover());
+                            let painter = ui.painter();
+                            painter.rect(
+                                rect,
+                                CornerRadius::same(10),
+                                Color32::WHITE,
+                                Stroke::new(1.0_f32, p.surface_border),
+                                egui::StrokeKind::Inside,
+                            );
+
+                            let modules = self.qr.size();
+                            let cell = (qr_px / modules as f32).floor().max(2.0);
+                            let actual = cell * modules as f32;
+                            let origin = egui::pos2(
+                                rect.center().x - actual / 2.0,
+                                rect.center().y - actual / 2.0,
+                            );
+                            for y in 0..modules {
+                                for x in 0..modules {
+                                    if self.qr.get(x, y) {
+                                        let min = egui::pos2(
+                                            origin.x + x as f32 * cell,
+                                            origin.y + y as f32 * cell,
+                                        );
+                                        let max = egui::pos2(min.x + cell, min.y + cell);
+                                        painter.rect_filled(
+                                            egui::Rect::from_min_max(min, max),
+                                            CornerRadius::ZERO,
+                                            Color32::from_rgb(18, 18, 22),
+                                        );
+                                    }
+                                }
+                            }
+                        });
+
+                        ui.add_space(10.0);
+
+                        // Big copyable key box
+                        Frame::NONE
+                            .fill(p.surface_bg)
+                            .corner_radius(CornerRadius::same(8))
+                            .stroke(Stroke::new(1.0_f32, p.surface_border))
+                            .inner_margin(Margin::symmetric(10, 8))
+                            .show(ui, |ui| {
+                                ui.set_width(self.width - 54.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new(&self.code)
+                                            .font(FontId::monospace(20.0))
+                                            .strong()
+                                            .color(p.text_primary),
+                                    );
+                                    ui.label(
+                                        RichText::new("One-time key · You still approve on screen")
+                                            .size(10.5)
+                                            .color(p.text_muted),
+                                    );
+                                });
+                            });
+
+                        ui.add_space(10.0);
+
+                        let just_copied = self
+                            .copied_at
+                            .map(|t| t.elapsed() < std::time::Duration::from_secs(2))
+                            .unwrap_or(false);
+
+                        ui.horizontal(|ui| {
+                            let copy_label = if just_copied { "Copied ✓" } else { "Copy Key" };
+                            if styled_button(ui, copy_label, p.accent, p.accent_fg) {
+                                ctx.copy_text(self.code.clone());
+                                copy_to_system_clipboard(&self.code);
+                                self.copied_at = Some(std::time::Instant::now());
+                            }
+                            if styled_button(ui, "Open Page", p.btn_secondary_bg, p.text_primary) {
+                                open_url_in_browser(&self.pair_url);
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if styled_button(ui, "Done", p.btn_secondary_bg, p.text_primary)
+                                    {
+                                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                    }
+                                },
+                            );
+                        });
+                    });
+            });
+    }
+}
+
+/// Displays a compact floating "Link Another Computer" card so users never need a terminal
+/// to link Mac ↔ Linux ↔ Windows devices.
+pub fn run_link_device_card<F>(default_code: Option<String>, on_submit: F) -> Result<()>
+where
+    F: Fn(String, String) -> Result<String> + Send + Sync + 'static,
+{
+    let initial_dark = detect_initial_dark_mode();
+    let system_accent = SystemAccent::detect();
+    let width = 368.0;
+    let height = 248.0;
+
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("Odin — Link Computer")
+        .with_inner_size([width, height])
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        .with_always_on_top()
+        .with_active(true);
+
+    let mut native_options = eframe::NativeOptions {
+        viewport,
+        centered: false,
+        ..Default::default()
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        use winit::platform::macos::{ActivationPolicy, EventLoopBuilderExtMacOS};
+        native_options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_activation_policy(ActivationPolicy::Accessory);
+        }));
+    }
+
+    let handler: Arc<dyn Fn(String, String) -> Result<String> + Send + Sync> = Arc::new(on_submit);
+
+    eframe::run_native(
+        "Odin Link Computer",
+        native_options,
+        Box::new(move |cc| {
+            let dark = match cc.egui_ctx.system_theme() {
+                Some(egui::Theme::Dark) => true,
+                Some(egui::Theme::Light) => false,
+                None => initial_dark,
+            };
+            let palette = PlatformPalette::from_mode(dark, system_accent);
+            configure_theme(&cc.egui_ctx, palette);
+            Ok(Box::new(OdinLinkApp {
+                code: default_code.unwrap_or_default(),
+                device_name: String::new(),
+                state: Arc::new(Mutex::new(LinkCardState::Idle)),
+                handler,
+                positioned: false,
+                width,
+                system_accent,
+                current_dark: dark,
+            }))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("failed to launch Odin link card: {e}"))?;
+
+    Ok(())
+}
+
+#[derive(Clone)]
+enum LinkCardState {
+    Idle,
+    Linking,
+    Linked(String),
+    Error(String),
+}
+
+struct OdinLinkApp {
+    code: String,
+    device_name: String,
+    state: Arc<Mutex<LinkCardState>>,
+    handler: Arc<dyn Fn(String, String) -> Result<String> + Send + Sync>,
+    positioned: bool,
+    width: f32,
+    system_accent: SystemAccent,
+    current_dark: bool,
+}
+
+impl OdinLinkApp {
+    fn start_link(&mut self, ctx: &egui::Context) {
+        let code = self.code.trim().to_uppercase();
+        let name = self.device_name.trim().to_string();
+        if code.is_empty() {
+            if let Ok(mut st) = self.state.lock() {
+                *st = LinkCardState::Error(
+                    "Paste the ODIN-XXX-YYY key from your other computer.".to_string(),
+                );
+            }
+            return;
+        }
+        let name = if name.is_empty() {
+            "remote".to_string()
+        } else {
+            name
+        };
+        if let Ok(mut st) = self.state.lock() {
+            *st = LinkCardState::Linking;
+        }
+        let state = self.state.clone();
+        let handler = self.handler.clone();
+        let repaint_ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let res = (handler)(code, name);
+            if let Ok(mut st) = state.lock() {
+                *st = match res {
+                    Ok(msg) => LinkCardState::Linked(msg),
+                    Err(err) => LinkCardState::Error(err.to_string()),
+                };
+            }
+            repaint_ctx.request_repaint();
+        });
+    }
+}
+
+impl eframe::App for OdinLinkApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(sys_theme) = ctx.system_theme() {
+            let is_dark = matches!(sys_theme, egui::Theme::Dark);
+            if is_dark != self.current_dark {
+                self.current_dark = is_dark;
+                let p = PlatformPalette::from_mode(self.current_dark, self.system_accent);
+                configure_theme(ctx, p);
+            }
+        }
+
+        if !self.positioned {
+            if let Some(monitor_size) = ctx.input(|i| i.viewport().monitor_size) {
+                let x = (monitor_size.x - self.width - 16.0).max(16.0);
+                let y = 42.0;
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(x, y)));
+                self.positioned = true;
+            }
+        }
+
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+
+        let current_state = self
+            .state
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or(LinkCardState::Idle);
+        let is_busy = matches!(current_state, LinkCardState::Linking);
+        let is_done = matches!(current_state, LinkCardState::Linked(_));
+
+        if is_busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+
+        let p = PlatformPalette::from_mode(self.current_dark, self.system_accent);
+
+        egui::CentralPanel::default()
+            .frame(Frame::NONE)
+            .show(ctx, |ui| {
+                Frame::NONE
+                    .fill(p.card_bg)
+                    .corner_radius(CornerRadius::same(12))
+                    .stroke(Stroke::new(1.0_f32, p.surface_border))
+                    .inner_margin(Margin::symmetric(14, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(self.width - 32.0);
+
+                        let header_resp = ui
+                            .horizontal(|ui| {
+                                ui.label(
+                                    RichText::new("◉ ODIN — LINK COMPUTER")
+                                        .font(FontId::proportional(12.0))
+                                        .strong()
+                                        .color(p.accent),
+                                );
+                            })
+                            .response;
+
+                        if header_resp.interact(egui::Sense::drag()).drag_started() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+
+                        ui.add_space(5.0);
+                        ui.label(
+                            RichText::new(
+                                "Paste the 2-minute key from your other computer's Odin Menu Bar (or `odin pair`).",
+                            )
+                            .size(11.5)
+                            .color(p.text_secondary),
+                        );
+                        ui.add_space(8.0);
+
+                        ui.add_enabled_ui(!is_busy && !is_done, |ui| {
+                            ui.label(
+                                RichText::new("Pairing Key")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            let key_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.code)
+                                    .hint_text("ODIN-482-K9P")
+                                    .font(FontId::monospace(13.0))
+                                    .desired_width(self.width - 36.0),
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("Device Name")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            let name_resp = ui.add(
+                                egui::TextEdit::singleline(&mut self.device_name)
+                                    .hint_text("e.g. linux, work-pc, studio-mac")
+                                    .desired_width(self.width - 36.0),
+                            );
+
+                            if (key_resp.lost_focus() || name_resp.lost_focus())
+                                && ctx.input(|i| i.key_pressed(egui::Key::Enter))
+                            {
+                                self.start_link(ctx);
+                            }
+                        });
+
+                        ui.add_space(8.0);
+
+                        match &current_state {
+                            LinkCardState::Idle => {}
+                            LinkCardState::Linking => {
+                                ui.label(
+                                    RichText::new(
+                                        "Waiting for you to click Approve on the other computer…",
+                                    )
+                                    .size(11.5)
+                                    .color(p.accent),
+                                );
+                            }
+                            LinkCardState::Linked(msg) => {
+                                ui.label(
+                                    RichText::new(format!("✓ {msg}"))
+                                        .size(11.5)
+                                        .strong()
+                                        .color(p.diff_add),
+                                );
+                            }
+                            LinkCardState::Error(err) => {
+                                ui.label(
+                                    RichText::new(err)
+                                        .size(11.0)
+                                        .color(p.diff_del),
+                                );
+                            }
+                        }
+
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if is_done {
+                                if styled_button(ui, "Done", p.accent, p.accent_fg) {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                }
+                            } else {
+                                ui.add_enabled_ui(!is_busy, |ui| {
+                                    let btn_label = if is_busy {
+                                        "Waiting for Approval…"
+                                    } else {
+                                        "Link Computer"
+                                    };
+                                    if styled_button(ui, btn_label, p.accent, p.accent_fg) {
+                                        self.start_link(ctx);
+                                    }
+                                });
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if styled_button(
+                                            ui,
+                                            "Cancel",
+                                            p.btn_secondary_bg,
+                                            p.text_primary,
+                                        ) {
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    });
+            });
+    }
+}
+
+fn copy_to_system_clipboard(text: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        use std::io::Write;
+        if let Ok(mut child) = std::process::Command::new("pbcopy")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::io::Write;
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(mut child) = std::process::Command::new("clip")
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            let _ = child.wait();
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = text;
+    }
+}
+
+fn open_url_in_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(url).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+    }
+}
