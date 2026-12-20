@@ -85,10 +85,17 @@ impl DaemonEngine {
 
     pub async fn configure_relay(&self, config: RelayConfig) -> Result<()> {
         let mut st = self.state.lock().await;
+        let unchanged = st.relay.as_ref().is_some_and(|r| {
+            r.relay_url == config.relay_url
+                && r.device_id == config.device_id
+                && r.device_token == config.device_token
+        });
         st.relay = Some(config);
         st.save(&self.state_file)?;
         drop(st);
-        self.relay_notify.notify_waiters();
+        if !unchanged || !self.relay_connected.load(Ordering::Relaxed) {
+            self.relay_notify.notify_waiters();
+        }
         self.bump_revision();
         Ok(())
     }
@@ -328,16 +335,32 @@ impl DaemonEngine {
         decision: ApprovalDecision,
     ) -> bool {
         let mut pending = self.pending.lock().await;
-        if let Some(mut entry) = pending.remove(request_id) {
-            if let Some(tx) = entry.responder.take() {
-                let _ = tx.send(decision);
-            }
-            drop(pending);
-            self.bump_revision();
-            true
+        let key = if pending.contains_key(request_id) {
+            Some(request_id.to_string())
         } else {
-            false
+            // Also match by 6-digit pairing code if the user typed the pairing code
+            let norm = odin_core::crypto::normalize_code(request_id);
+            pending
+                .iter()
+                .find(|(_, e)| {
+                    e.request.action == ActionKind::Pair
+                        && !norm.is_empty()
+                        && odin_core::crypto::normalize_code(&e.request.target_path.to_string_lossy())
+                            .contains(&norm)
+                })
+                .map(|(k, _)| k.clone())
+        };
+        if let Some(k) = key {
+            if let Some(mut entry) = pending.remove(&k) {
+                if let Some(tx) = entry.responder.take() {
+                    let _ = tx.send(decision);
+                }
+                drop(pending);
+                self.bump_revision();
+                return true;
+            }
         }
+        false
     }
 
     pub async fn execute_tool_remote(&self, tool: &str, arguments: Value) -> (String, bool) {

@@ -353,9 +353,11 @@ impl OdinTrayApp {
                 let _ = self.rt_handle.block_on(self.engine.revoke_lease(&id));
             }
             TrayAction::PairRemote => {
-                let default_relay = "https://odin-relay.fjallrot.com".to_string();
-                let res = self.rt_handle.block_on(async {
-                    let existing = self.engine.relay_config().await;
+                // Run network init off the main UI thread so the Menu Bar never freezes
+                let engine = self.engine.clone();
+                self.rt_handle.spawn(async move {
+                    let default_relay = "https://odin-relay.fjallrot.com".to_string();
+                    let existing = engine.relay_config().await;
                     let cfg = match existing {
                         Some(r) => r,
                         None => odin_core::policy::RelayConfig {
@@ -364,20 +366,24 @@ impl OdinTrayApp {
                             device_token: odin_core::generate_bearer_token(),
                         },
                     };
-                    let init = crate::relay::init_pairing(
+                    let Ok(init) = crate::relay::init_pairing(
                         &cfg.relay_url,
                         &cfg.device_id,
                         &cfg.device_token,
                     )
-                    .await?;
-                    let qr_secret = odin_core::crypto::generate_qr_secret()?;
-                    self.engine
+                    .await
+                    else {
+                        return;
+                    };
+                    let Ok(qr_secret) = odin_core::crypto::generate_qr_secret() else {
+                        return;
+                    };
+                    engine
                         .register_pairing_secret(&init.pairing_code, qr_secret.clone())
                         .await;
-                    self.engine.configure_relay(cfg).await?;
-                    Ok::<_, anyhow::Error>((init, qr_secret))
-                });
-                if let Ok((init, qr_secret)) = res {
+                    if engine.configure_relay(cfg).await.is_err() {
+                        return;
+                    }
                     copy_to_clipboard(&init.pairing_code);
                     let base_url = if init.pair_url.contains("code=") {
                         init.pair_url.clone()
@@ -397,8 +403,7 @@ impl OdinTrayApp {
                         "--expires-in".to_string(),
                         init.expires_in.to_string(),
                     ]);
-                    self.last_pair_code = Some((init.pairing_code, Instant::now()));
-                }
+                });
             }
             TrayAction::LinkComputer => {
                 spawn_card_process(&["card".to_string(), "--link".to_string()]);

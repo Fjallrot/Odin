@@ -116,11 +116,14 @@ enum Commands {
     Resume,
     /// Undo the most recent AI edit/delete (or a specific snapshot ID)
     Undo { id: Option<String> },
-    /// Pair a remote AI client (e.g. ChatGPT Web) safely via your Cloudflare Workers relay
+    /// Pair a phone, ChatGPT, or another computer safely via your Cloudflare Workers relay
     Pair {
         /// Cloudflare Worker relay base URL
         #[arg(long, default_value = "https://odin-relay.fjallrot.com")]
         relay: String,
+        /// Print code & QR and exit immediately instead of waiting to approve in this terminal
+        #[arg(long)]
+        no_wait: bool,
     },
     /// Link another computer running Odin (Mac <-> Linux <-> Windows) using its pairing code
     Link {
@@ -141,13 +144,13 @@ enum Commands {
     },
     /// List pending Ask-First / Pairing requests (handy on headless Linux servers)
     Pending,
-    /// Approve a pending Ask-First or Pairing request from the terminal (for headless servers)
+    /// Approve a pending Ask-First or Pairing request from the terminal (omits ID = latest)
     Approve {
-        request_id: String,
+        request_id: Option<String>,
     },
-    /// Deny a pending Ask-First or Pairing request from the terminal
+    /// Deny a pending Ask-First or Pairing request from the terminal (omits ID = latest)
     Deny {
-        request_id: String,
+        request_id: Option<String>,
         #[arg(short, long)]
         reason: Option<String>,
     },
@@ -381,8 +384,8 @@ fn main() -> Result<()> {
                         .await?,
                 );
             }
-            Commands::Pair { relay } => {
-                run_pair_cli(&socket_path, &relay).await?;
+            Commands::Pair { relay, no_wait } => {
+                run_pair_cli(&socket_path, &relay, !no_wait).await?;
             }
             Commands::Link { code, name, relay } => {
                 let alias = name.trim().to_string();
@@ -435,11 +438,12 @@ fn main() -> Result<()> {
                 }
             }
             Commands::Approve { request_id } => {
+                let target_id = resolve_pending_id(&socket_path, request_id).await?;
                 print_response(
                     odin_mcp::send_ipc_request(
                         &socket_path,
                         &IpcRequest::SubmitDecision {
-                            request_id,
+                            request_id: target_id,
                             decision: odin_core::ipc::ApprovalDecision::AllowOnce,
                         },
                     )
@@ -447,11 +451,12 @@ fn main() -> Result<()> {
                 );
             }
             Commands::Deny { request_id, reason } => {
+                let target_id = resolve_pending_id(&socket_path, request_id).await?;
                 print_response(
                     odin_mcp::send_ipc_request(
                         &socket_path,
                         &IpcRequest::SubmitDecision {
-                            request_id,
+                            request_id: target_id,
                             decision: odin_core::ipc::ApprovalDecision::Deny { reason },
                         },
                     )
@@ -636,14 +641,31 @@ fn print_response(resp: IpcResponse) {
     }
 }
 
-async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str) -> Result<()> {
+async fn resolve_pending_id(
+    socket_path: &std::path::Path,
+    explicit: Option<String>,
+) -> Result<String> {
+    if let Some(id) = explicit {
+        return Ok(id);
+    }
+    let resp = odin_mcp::send_ipc_request(socket_path, &IpcRequest::ListPendingApprovals).await?;
+    if let IpcResponse::PendingList { requests } = resp {
+        if let Some(first) = requests.into_iter().next() {
+            return Ok(first.request_id);
+        }
+    }
+    anyhow::bail!("No pending Ask-First or Pairing requests.");
+}
+
+async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str, wait_interactive: bool) -> Result<()> {
     let normalized = relay_url.trim_end_matches('/').to_string();
 
     // Reuse existing device_id/device_token if already configured for the same relay
-    let existing = match odin_mcp::send_ipc_request(socket_path, &IpcRequest::GetStatus).await? {
-        IpcResponse::Status { status } => status.state.relay,
-        other => anyhow::bail!("unexpected daemon response: {other:?}"),
-    };
+    let (existing, initial_paired_count) =
+        match odin_mcp::send_ipc_request(socket_path, &IpcRequest::GetStatus).await? {
+            IpcResponse::Status { status } => (status.state.relay, status.state.paired_clients.len()),
+            other => anyhow::bail!("unexpected daemon response: {other:?}"),
+        };
 
     let cfg = match existing {
         Some(r) if r.relay_url.trim_end_matches('/') == normalized => r,
@@ -677,6 +699,18 @@ async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str) -> Result<
     )
     .await;
 
+    // Wait briefly so the daemon's outbound relay WebSocket is live before user scans
+    for _ in 0..16 {
+        if let Ok(IpcResponse::Status { status }) =
+            odin_mcp::send_ipc_request(socket_path, &IpcRequest::GetStatus).await
+        {
+            if status.relay_connected {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+
     let base_url = if init.pair_url.contains("code=") {
         init.pair_url.clone()
     } else if init.pair_url.contains('?') {
@@ -699,12 +733,87 @@ async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str) -> Result<
     if let Ok(qr) = odin_core::qr::QrCode::encode(full_pair_url.as_bytes()) {
         println!("{}", qr.to_terminal_unicode());
     }
-    println!("Scan the QR code above (End-to-End Encrypted AES-256-GCM), or:");
-    println!("  • On another computer: Odin Menu Bar → Paired Devices → Link Another Computer…");
-    println!("  • Or via CLI:          odin link {} --name <alias>", init.pairing_code);
-    println!("  • Then approve on this machine (`odin pending` / `odin approve <id>` if headless).");
-    println!("\nChatGPT / Remote MCP Endpoint: {}", init.mcp_url);
-    println!("Device ID: {}", init.device_id);
+    println!("Scan the QR code with your phone (AES-256-GCM E2EE), or enter {pretty_code} in:");
+    println!("  • Odin Menu Bar → Paired Devices → Link Another Computer…");
+    println!("  • ChatGPT OAuth ({})", init.mcp_url);
+
+    if !wait_interactive {
+        println!("\nDevice ID: {}", init.device_id);
+        return Ok(());
+    }
+
+    println!("\nWaiting for connection… (press Ctrl+C to cancel)");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(init.expires_in + 5);
+    let norm_code = odin_core::crypto::normalize_code(&init.pairing_code);
+
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(IpcResponse::PendingList { requests }) =
+            odin_mcp::send_ipc_request(socket_path, &IpcRequest::ListPendingApprovals).await
+        {
+            if let Some(req) = requests.into_iter().find(|r| {
+                r.action == odin_core::policy::ActionKind::Pair
+                    && odin_core::crypto::normalize_code(&r.target_path.to_string_lossy())
+                        .contains(&norm_code)
+            }) {
+                use std::io::{self, Write};
+                println!("\n◉ Incoming pairing request:");
+                println!("  {}", req.reason);
+                if let Some(prev) = &req.preview {
+                    for line in prev.lines().take(4) {
+                        println!("  {line}");
+                    }
+                }
+                print!("\nApprove pairing? [Y/n]: ");
+                let _ = io::stdout().flush();
+
+                let mut line = String::new();
+                let _ = io::stdin().read_line(&mut line);
+                let ans = line.trim().to_ascii_lowercase();
+                let approve = ans.is_empty() || ans == "y" || ans == "yes";
+
+                let decision = if approve {
+                    odin_core::ipc::ApprovalDecision::AllowOnce
+                } else {
+                    odin_core::ipc::ApprovalDecision::Deny {
+                        reason: Some("Pairing denied in terminal".to_string()),
+                    }
+                };
+                let res = odin_mcp::send_ipc_request(
+                    socket_path,
+                    &IpcRequest::SubmitDecision {
+                        request_id: req.request_id,
+                        decision,
+                    },
+                )
+                .await?;
+                match res {
+                    IpcResponse::DecisionAccepted => {
+                        if approve {
+                            println!("✓ Pairing approved! Your device is now connected.");
+                        } else {
+                            println!("✗ Pairing denied.");
+                        }
+                    }
+                    other => print_response(other),
+                }
+                return Ok(());
+            }
+        }
+
+        // If approved via desktop floating card on Mac/Windows, exit cleanly
+        if let Ok(IpcResponse::Status { status }) =
+            odin_mcp::send_ipc_request(socket_path, &IpcRequest::GetStatus).await
+        {
+            if status.state.paired_clients.len() > initial_paired_count {
+                println!("✓ Pairing approved on desktop!");
+                return Ok(());
+            }
+        }
+
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+    }
+
+    println!("Pairing code expired. Run `odin pair` again anytime.");
     Ok(())
 }
 
