@@ -5,8 +5,10 @@ use futures_util::{SinkExt, StreamExt};
 use odin_core::policy::{LinkedDevice, RelayConfig};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
@@ -14,6 +16,51 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{info, warn};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Builds a `reqwest::Client` that prefers IPv4 whenever the host has an A record,
+/// avoiding 15s+ hangs on Linux/VPN hosts whose IPv6 route is blackholed, while
+/// still falling back cleanly on IPv6-only networks.
+async fn build_http_client(url: &str, timeout: Duration) -> Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(Duration::from_secs(8));
+
+    if let Ok(parsed) = reqwest::Url::parse(url) {
+        if let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) {
+            if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
+                if addrs.into_iter().any(|a| a.is_ipv4()) {
+                    builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+                }
+            }
+        }
+    }
+
+    Ok(builder.build()?)
+}
+
+/// Connects a TCP socket trying IPv4 addresses first (5s timeout each) before IPv6,
+/// preventing WebSocket startup hangs on hosts with broken IPv6 routing.
+async fn connect_tcp_prefer_v4(host: &str, port: u16) -> Result<TcpStream> {
+    let mut addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .with_context(|| format!("DNS lookup failed for {host}:{port}"))?
+        .collect();
+    addrs.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
+
+    let mut last_err: Option<anyhow::Error> = None;
+    for addr in addrs {
+        match tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(addr)).await {
+            Ok(Ok(stream)) => {
+                let _ = stream.set_nodelay(true);
+                return Ok(stream);
+            }
+            Ok(Err(e)) => last_err = Some(e.into()),
+            Err(_) => last_err = Some(anyhow::anyhow!("connect timed out to {addr}")),
+        }
+    }
+
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!("no reachable addresses for {host}:{port}")))
+}
 
 #[derive(Debug, Deserialize)]
 pub struct PairInitResponse {
@@ -30,9 +77,7 @@ pub async fn init_pairing(relay_url: &str, device_id: &str, device_token: &str) 
     let endpoint = format!("{base}/api/pair/init");
     let token_hash = odin_core::sha256_hex(device_token);
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()?;
+    let client = build_http_client(&endpoint, Duration::from_secs(15)).await?;
 
     let resp = client
         .post(&endpoint)
@@ -79,9 +124,7 @@ pub async fn claim_pairing(
     let ecdh = odin_core::crypto::EphemeralEcdh::generate()?;
     let client_pub_key = ecdh.public_key_b64();
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(95))
-        .build()?;
+    let client = build_http_client(&endpoint, Duration::from_secs(95)).await?;
 
     let resp = client
         .post(&endpoint)
@@ -140,9 +183,7 @@ pub async fn forward_tool_to_linked_device(
         map.remove("device");
     }
 
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(125))
-        .build()?;
+    let client = build_http_client(&device.mcp_url, Duration::from_secs(125)).await?;
 
     let rpc_body = json!({
         "jsonrpc": "2.0",
@@ -223,10 +264,7 @@ pub async fn forward_tool_to_linked_device(
 pub async fn notify_relay_revoke(config: &RelayConfig, client_id: Option<&str>) {
     let base = config.relay_url.trim_end_matches('/');
     let endpoint = format!("{base}/api/client/revoke");
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-    else {
+    let Ok(client) = build_http_client(&endpoint, Duration::from_secs(10)).await else {
         return;
     };
 
@@ -309,13 +347,25 @@ async fn connect_and_pump(
     shutdown_rx: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let ws_url = to_ws_url(&cfg.relay_url, &cfg.device_id)?;
+    let parsed_ws = reqwest::Url::parse(&ws_url)
+        .with_context(|| format!("invalid relay WebSocket URL: {ws_url}"))?;
+    let host = parsed_ws
+        .host_str()
+        .context("relay WebSocket URL missing host")?;
+    let port = parsed_ws
+        .port_or_known_default()
+        .unwrap_or(if parsed_ws.scheme() == "wss" { 443 } else { 80 });
+
     let mut request = ws_url.into_client_request()?;
     let auth_val = HeaderValue::from_str(&format!("Bearer {}", cfg.device_token))?;
     request.headers_mut().insert("Authorization", auth_val);
 
-    let (ws_stream, _) = tokio_tungstenite::connect_async(request)
+    let tcp = connect_tcp_prefer_v4(host, port)
         .await
-        .with_context(|| format!("WebSocket connect failed to {}", cfg.relay_url))?;
+        .with_context(|| format!("TCP connect failed to {}", cfg.relay_url))?;
+    let (ws_stream, _) = tokio_tungstenite::client_async_tls(request, tcp)
+        .await
+        .with_context(|| format!("WebSocket TLS handshake failed to {}", cfg.relay_url))?;
 
     info!("Connected outbound to Odin relay {}", cfg.relay_url);
     engine.set_relay_connected(true);
