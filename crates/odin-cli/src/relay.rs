@@ -373,9 +373,9 @@ async fn connect_and_pump(
     let (mut ws_write, mut ws_read) = ws_stream.split();
     let (out_tx, mut out_rx) = mpsc::channel::<String>(64);
 
-    // Outbound writer + keepalive ping task
+    // Outbound writer + keepalive ping task (55s keeps tunnel warm with minimal DO usage)
     let writer_task = tokio::spawn(async move {
-        let mut ping_interval = tokio::time::interval(Duration::from_secs(25));
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(55));
         loop {
             tokio::select! {
                 Some(msg) = out_rx.recv() => {

@@ -1615,6 +1615,7 @@ function renderRemoteAppPage(_origin: string): string {
         <span>◉ Odin Remote</span>
       </div>
       <div style="display:flex; gap:6px;">
+        <button class="small" onclick="wakeAndPoll()" title="Refresh">↻</button>
         <button class="small" id="soundBtn" onclick="toggleSound()">🔔 On</button>
         <button class="small" onclick="openAddModal()">+ Pair</button>
       </div>
@@ -1966,33 +1967,68 @@ function renderRemoteAppPage(_origin: string): string {
       document.getElementById('app').innerHTML = html;
     }
 
+    let lastInteraction = Date.now();
+    let pollInFlight = false;
+
+    function scheduleNextPoll(delayMs) {
+      clearTimeout(pollTimer);
+      if (document.hidden || showingPairForm) return;
+      pollTimer = setTimeout(() => pollOnce(), delayMs);
+    }
+
+    function wakeAndPoll() {
+      lastInteraction = Date.now();
+      pollOnce();
+    }
+
     async function pollOnce() {
-      if (showingPairForm) return;
+      if (showingPairForm || pollInFlight) return;
       const dev = activeDevice();
       if (!dev) { renderPairForm(); return; }
+      pollInFlight = true;
+      let nextDelay = 12000;
       try {
         const data = await remoteCall({ action: 'state' });
         renderState(dev, data);
+        if (data?.revoked) {
+          pollInFlight = false;
+          return; // Stop polling completely if revoked
+        }
+        if (!data || data.offline) {
+          nextDelay = 45000; // Back off when computer is asleep/offline
+        } else if (Array.isArray(data.pending_approvals) && data.pending_approvals.length > 0) {
+          nextDelay = 4000; // Snappy while an approval card is waiting
+        } else if (Date.now() - lastInteraction > 180000) {
+          // Auto-sleep polling after 3 minutes idle to save battery & Cloudflare Free Tier quota
+          pollInFlight = false;
+          return;
+        }
       } catch {
         renderState(dev, { offline: true });
+        nextDelay = 45000;
       }
-    }
-
-    function startPolling() {
-      clearInterval(pollTimer);
-      pollTimer = setInterval(() => {
-        if (!document.hidden) pollOnce();
-      }, 1500);
+      pollInFlight = false;
+      scheduleNextPoll(nextDelay);
     }
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) pollOnce();
+      if (document.hidden) {
+        clearTimeout(pollTimer);
+      } else {
+        wakeAndPoll();
+      }
+    });
+    ['pointerdown', 'keydown'].forEach((ev) => {
+      document.addEventListener(ev, () => {
+        const wasIdle = Date.now() - lastInteraction > 180000;
+        lastInteraction = Date.now();
+        if (wasIdle && !document.hidden && !showingPairForm) pollOnce();
+      }, { passive: true });
     });
 
     document.getElementById('soundBtn').textContent = soundOn ? '🔔 On' : '🔕 Off';
     loadDevices();
     pollOnce();
-    startPolling();
   </script>
 </body>
 </html>`;
