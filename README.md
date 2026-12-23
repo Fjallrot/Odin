@@ -12,7 +12,7 @@
 - **Small, Noticeable Floating Ask-First Cards:** On-demand compact top-right floating cards (zero idle GPU/RAM!) showing the exact diff or command, risk level, and one-click actions: **Allow Once**, **15m**, **1h**, **Focus Folder**, or **Deny (with note)**.
 - **Time-Based Agreements (Leases):** Temporary scoped permissions (`odin lease ~/Downloads -m 15 -s read-write`) that auto-expire and display live countdowns in the menu bar.
 - **User Protection Built In:**
-  - **Hard-Locked Vault:** `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/Library/Keychains`, browser profiles, `/System`, and Odin's own state are always blocked.
+  - **Hard-Locked Vault (+ Custom Vault Folders):** `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/Library/Keychains`, browser profiles, `/System`, Odin's own state, and any personal folders you lock via **Menu Bar → Protected Vault** or `odin vault add <folder>` are always blocked.
   - **Sensitive File Guard:** `.env`, private keys (`*.pem`, `*.key`), and `.git/hooks` prompt even inside a Focused Folder.
   - **Secret Leak Shield:** Detects API keys, private keys, and DB credential URIs on `read_file` and offers **Allow Redacted**, **Allow Raw Once**, or **Deny**.
   - **Silent Auto-Undo Snapshots:** Every AI write, edit, or delete saves an automatic backup so you can undo in 1 click from the menu bar or `odin undo`.
@@ -96,6 +96,7 @@ Odin has **no central user accounts**—devices link directly with End-to-End En
 odin daemon                         # Start background daemon + menu bar icon
 odin daemon --headless              # Start headless background daemon (Linux servers)
 odin focus ~/code/my-project        # Give AI full access inside one folder
+odin vault add ~/Documents/Taxes    # Hard-lock any personal folder in your Vault
 odin lease ~/Downloads -m 15        # 15-minute read/write agreement
 odin status                         # Inspect focus, leases, and recent activity
 odin undo                           # Restore the last file changed by AI

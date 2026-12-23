@@ -453,7 +453,7 @@ odin card --demo</code></pre>
         <div class="box">
           <h3>Vault, Secret Shield &amp; Auto-Undo</h3>
           <ul>
-            <li><strong>Hard-Locked Vault:</strong> <code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.gnupg</code>, Keychains, and browser profiles are permanently blocked.</li>
+            <li><strong>Hard-Locked Vault:</strong> <code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.gnupg</code>, Keychains, and browser profiles are permanently blocked—plus you can hard-lock any custom folder via <strong>Menu Bar → Protected Vault → Add Folder to Vault…</strong> or <code>odin vault add &lt;folder&gt;</code>.</li>
             <li><strong>Secret Leak Shield:</strong> Spots API keys and private keys on read and offers <strong>Allow Redacted</strong>.</li>
             <li><strong>Auto-Undo:</strong> Every AI edit saves an instant snapshot—click <strong>Undo Recent Changes</strong> or run <code>odin undo</code>.</li>
           </ul>
@@ -670,6 +670,7 @@ odin deny               # Deny the oldest pending request</code></pre>
           <tr><td><code>odin status</code></td><td>Show version, Focused Folder, active leases, relay status, and recent activity.</td></tr>
           <tr><td><code>odin focus &lt;folder&gt;</code></td><td>Give AI full access inside one project folder (<code>odin unfocus</code> clears it).</td></tr>
           <tr><td><code>odin lease &lt;folder&gt; -m 15</code></td><td>Grant a temporary 15-minute read/write lease on a folder.</td></tr>
+          <tr><td><code>odin vault add &lt;folder&gt;</code></td><td>Hard-lock any custom folder in your Odin Vault (<code>remove</code> / <code>list</code> also supported).</td></tr>
           <tr><td><code>odin undo</code></td><td>Restore the last file modified or deleted by AI.</td></tr>
           <tr><td><code>odin pair</code></td><td>Generate a 6-digit E2EE pairing code &amp; QR code (expires in 2 minutes).</td></tr>
           <tr><td><code>odin link &lt;code&gt; --name &lt;alias&gt;</code></td><td>Link another computer running <code>odin pair</code>.</td></tr>

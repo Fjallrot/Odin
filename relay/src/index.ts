@@ -149,7 +149,8 @@ export default {
     }
 
     if (path === "/remote") {
-      return htmlResponse(renderRemoteAppPage(origin));
+      const wsOrigin = origin.replace(/^http/, "ws");
+      return htmlResponse(renderRemoteAppPage(origin), 200, wsOrigin);
     }
 
     if (path === "/remote-manifest.json") {
@@ -575,6 +576,16 @@ export default {
       return roomStub.fetch(request);
     }
 
+    // 3b. Instant-push WebSocket for Phone Remote PWA (zero idle polling!)
+    if (path.startsWith("/ws/remote/")) {
+      const deviceId = path.slice("/ws/remote/".length).split("/")[0];
+      if (!deviceId) {
+        return jsonResponse({ error: "Missing device_id" }, 400);
+      }
+      const roomStub = env.ODIN_ROOMS.get(env.ODIN_ROOMS.idFromName(deviceId));
+      return roomStub.fetch(request);
+    }
+
     // 4. Revoke paired client(s) from local `odin unpair`
     if (path === "/api/client/revoke" && request.method === "POST") {
       const body = (await request.json().catch(() => null)) as {
@@ -761,10 +772,26 @@ interface PendingWaiter {
 export class OdinDeviceRoom implements DurableObject {
   private state: DurableObjectState;
   private deviceSocket: WebSocket | null = null;
+  private remoteSockets = new Set<WebSocket>();
   private waiters = new Map<string, PendingWaiter>();
 
   constructor(state: DurableObjectState) {
     this.state = state;
+  }
+
+  private broadcastToRemotes(payload: Record<string, unknown>): void {
+    const raw = JSON.stringify(payload);
+    for (const ws of Array.from(this.remoteSockets)) {
+      try {
+        if (ws.readyState === WebSocket.READY_STATE_OPEN) {
+          ws.send(raw);
+        } else {
+          this.remoteSockets.delete(ws);
+        }
+      } catch {
+        this.remoteSockets.delete(ws);
+      }
+    }
   }
 
   private async verifyDeviceAuth(req: Request): Promise<boolean> {
@@ -847,6 +874,10 @@ export class OdinDeviceRoom implements DurableObject {
             server.send(JSON.stringify({ type: "pong" }));
             return;
           }
+          if (msg.type === "state_changed") {
+            this.broadcastToRemotes({ type: "refresh" });
+            return;
+          }
           if (msg.req_id && this.waiters.has(msg.req_id)) {
             const waiter = this.waiters.get(msg.req_id)!;
             clearTimeout(waiter.timer);
@@ -870,6 +901,71 @@ export class OdinDeviceRoom implements DurableObject {
       };
       server.addEventListener("close", cleanup);
       server.addEventListener("error", cleanup);
+
+      // Wake any connected Phone Remote tabs immediately when desktop comes online
+      this.broadcastToRemotes({ type: "refresh" });
+
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (url.pathname.startsWith("/ws/remote/")) {
+      const upgrade = request.headers.get("Upgrade");
+      if (!upgrade || upgrade.toLowerCase() !== "websocket") {
+        return jsonResponse({ error: "Expected WebSocket upgrade" }, 426);
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      server.accept();
+
+      let authed = false;
+      const authTimer = setTimeout(() => {
+        if (!authed) {
+          try {
+            server.close(4401, "Auth timeout");
+          } catch {}
+        }
+      }, 6000);
+
+      server.addEventListener("message", async (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as { type?: string; token?: string };
+          if (msg.type === "ping") {
+            server.send(JSON.stringify({ type: "pong" }));
+            return;
+          }
+          if (!authed && msg.type === "auth" && typeof msg.token === "string") {
+            const tokenHash = await sha256Hex(msg.token);
+            const clients = await this.state.storage.list<{
+              client_id: string;
+              token_hash: string;
+            }>({ prefix: "client:" });
+            let ok = false;
+            for (const rec of clients.values()) {
+              if (constantTimeEqual(rec.token_hash, tokenHash)) {
+                ok = true;
+                break;
+              }
+            }
+            clearTimeout(authTimer);
+            if (!ok) {
+              server.close(4401, "Unauthorized");
+              return;
+            }
+            authed = true;
+            this.remoteSockets.add(server);
+            server.send(JSON.stringify({ type: "authed" }));
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      });
+
+      const dropRemote = () => {
+        clearTimeout(authTimer);
+        this.remoteSockets.delete(server);
+      };
+      server.addEventListener("close", dropRemote);
+      server.addEventListener("error", dropRemote);
 
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -1813,7 +1909,20 @@ function renderRemoteAppPage(_origin: string): string {
       localStorage.setItem('odin_remote_active', id);
       seenRequestIds = new Set();
       renderTabs();
+      connectPushSocket();
       pollOnce();
+    }
+
+    function renameDevice(id) {
+      const target = devices.find((d) => d.device_id === id);
+      if (!target) return;
+      const next = prompt('Rename this computer on your phone:', target.label);
+      if (!next || !next.trim()) return;
+      target.label = next.trim().slice(0, 32);
+      localStorage.setItem('odin_remote_devices', JSON.stringify(devices));
+      renderTabs();
+      pollOnce();
+      showToast('Renamed to ' + target.label);
     }
 
     async function removeDevice(id) {
@@ -2029,7 +2138,9 @@ function renderRemoteAppPage(_origin: string): string {
         html +=
           '<div class="card">' +
             '<div class="row">' +
-              '<strong>' + esc(dev.label) + (dev.e2ee_key ? ' <span class="badge Low" style="margin-left:4px;">🔒 E2EE</span>' : '') + '</strong>' +
+              '<span><strong>' + esc(dev.label) + '</strong>' +
+              (dev.e2ee_key ? ' <span class="badge Low" style="margin-left:4px;">🔒 E2EE</span>' : '') +
+              ' <button class="small" style="padding:3px 7px;margin-left:4px;font-size:0.72rem;" onclick="renameDevice(\\'' + esc(dev.device_id) + '\\')">✎</button></span>' +
               '<span class="badge ' + (data.paused ? 'Critical' : 'Low') + '">' + (data.paused ? 'PAUSED' : 'WATCHING') + '</span>' +
             '</div>' +
             '<p class="meta" style="margin:8px 0 0;">' +
@@ -2051,6 +2162,21 @@ function renderRemoteAppPage(_origin: string): string {
             '<button onclick="sendQuick(\\'revoke_all\\')">Revoke All</button>' +
           '</div>' +
         '</div>';
+
+      // 2b. Active Time-Based Leases (1-Tap Revoke)
+      if (data.leases?.length) {
+        html += '<div class="card"><div class="section-title">Active Leases</div>';
+        for (const l of data.leases) {
+          const folder = (l.path || '').split('/').pop() || l.path;
+          html +=
+            '<div class="list-item">' +
+              '<div style="min-width:0;"><div style="font-weight:600; font-size:0.88rem;">' + esc(folder) + ' <span class="badge">' + esc(l.scope) + '</span></div>' +
+              '<div class="meta" style="font-size:0.76rem;">' + esc(l.remaining) + ' · ' + esc(l.path) + '</div></div>' +
+              '<button class="small danger" onclick="sendQuick(\\'revoke_lease\\', { id: \\'' + esc(l.id) + '\\' })">Revoke</button>' +
+            '</div>';
+        }
+        html += '</div>';
+      }
 
       // 3. Recent Snapshots (1-Tap Undo)
       if (data.recent_snapshots?.length) {
@@ -2092,37 +2218,86 @@ function renderRemoteAppPage(_origin: string): string {
 
     let lastInteraction = Date.now();
     let pollInFlight = false;
+    let pushWs = null;
+    let pushReady = false;
+
+    function closePushSocket() {
+      pushReady = false;
+      if (pushWs) {
+        try { pushWs.close(); } catch {}
+        pushWs = null;
+      }
+    }
+
+    function connectPushSocket() {
+      closePushSocket();
+      if (document.hidden || showingPairForm) return;
+      const dev = activeDevice();
+      if (!dev) return;
+      try {
+        const wsProto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+        const ws = new WebSocket(wsProto + location.host + '/ws/remote/' + encodeURIComponent(dev.device_id));
+        pushWs = ws;
+        ws.onopen = () => {
+          ws.send(JSON.stringify({ type: 'auth', token: dev.token }));
+        };
+        ws.onmessage = (ev) => {
+          try {
+            const m = JSON.parse(ev.data);
+            if (m.type === 'authed') {
+              pushReady = true;
+              clearTimeout(pollTimer); // Zero HTTP polling while live push socket is active!
+            } else if (m.type === 'refresh') {
+              pollOnce();
+            }
+          } catch {}
+        };
+        ws.onclose = () => {
+          if (pushWs === ws) {
+            pushWs = null;
+            pushReady = false;
+            if (!document.hidden && !showingPairForm) scheduleNextPoll(15000);
+          }
+        };
+        ws.onerror = () => {
+          try { ws.close(); } catch {}
+        };
+      } catch {
+        pushReady = false;
+      }
+    }
 
     function scheduleNextPoll(delayMs) {
       clearTimeout(pollTimer);
-      if (document.hidden || showingPairForm) return;
+      if (document.hidden || showingPairForm || pushReady) return;
       pollTimer = setTimeout(() => pollOnce(), delayMs);
     }
 
     function wakeAndPoll() {
       lastInteraction = Date.now();
+      if (!pushReady) connectPushSocket();
       pollOnce();
     }
 
     async function pollOnce() {
       if (showingPairForm || pollInFlight) return;
       const dev = activeDevice();
-      if (!dev) { renderPairForm(); return; }
+      if (!dev) { closePushSocket(); renderPairForm(); return; }
       pollInFlight = true;
-      let nextDelay = 12000;
+      let nextDelay = 15000;
       try {
         const data = await remoteCall({ action: 'state' });
         renderState(dev, data);
         if (data?.revoked) {
+          closePushSocket();
           pollInFlight = false;
-          return; // Stop polling completely if revoked
+          return;
         }
         if (!data || data.offline) {
-          nextDelay = 45000; // Back off when computer is asleep/offline
+          nextDelay = 45000;
         } else if (Array.isArray(data.pending_approvals) && data.pending_approvals.length > 0) {
-          nextDelay = 4000; // Snappy while an approval card is waiting
+          nextDelay = 4000;
         } else if (Date.now() - lastInteraction > 180000) {
-          // Auto-sleep polling after 3 minutes idle to save battery & Cloudflare Free Tier quota
           pollInFlight = false;
           return;
         }
@@ -2137,6 +2312,7 @@ function renderRemoteAppPage(_origin: string): string {
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
         clearTimeout(pollTimer);
+        closePushSocket();
       } else {
         wakeAndPoll();
       }
@@ -2145,12 +2321,13 @@ function renderRemoteAppPage(_origin: string): string {
       document.addEventListener(ev, () => {
         const wasIdle = Date.now() - lastInteraction > 180000;
         lastInteraction = Date.now();
-        if (wasIdle && !document.hidden && !showingPairForm) pollOnce();
+        if (wasIdle && !document.hidden && !showingPairForm) wakeAndPoll();
       }, { passive: true });
     });
 
     document.getElementById('soundBtn').textContent = soundOn ? '🔔 On' : '🔕 Off';
     loadDevices();
+    connectPushSocket();
     pollOnce();
   </script>
 </body>

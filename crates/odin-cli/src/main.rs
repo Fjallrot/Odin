@@ -166,6 +166,11 @@ enum Commands {
         #[arg(long)]
         disconnect_relay: bool,
     },
+    /// Manage custom hard-locked Vault folders (AI can never read or edit these)
+    Vault {
+        #[command(subcommand)]
+        action: VaultCommands,
+    },
     /// Show Odin daemon status, Focused Folder, active leases, and recent activity
     Status,
     /// Stop the running background daemon
@@ -188,6 +193,16 @@ enum Commands {
         #[arg(long)]
         all: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum VaultCommands {
+    /// Add a folder or file path to your hard-locked Odin Vault
+    Add { path: PathBuf },
+    /// Remove a custom folder from your Odin Vault
+    Remove { path: PathBuf },
+    /// List custom Odin Vault folders
+    List,
 }
 
 fn main() -> Result<()> {
@@ -535,6 +550,53 @@ fn main() -> Result<()> {
                     anyhow::bail!("Provide a client ID, --all, or --disconnect-relay");
                 }
             }
+            Commands::Vault { action } => match action {
+                VaultCommands::Add { path } => {
+                    let abs = if path.is_absolute() {
+                        path
+                    } else {
+                        std::env::current_dir()?.join(path)
+                    };
+                    print_response(
+                        odin_mcp::send_ipc_request(&socket_path, &IpcRequest::AddVaultPath { path: abs })
+                            .await?,
+                    );
+                }
+                VaultCommands::Remove { path } => {
+                    let abs = if path.is_absolute() {
+                        path
+                    } else {
+                        std::env::current_dir()?.join(path)
+                    };
+                    print_response(
+                        odin_mcp::send_ipc_request(
+                            &socket_path,
+                            &IpcRequest::RemoveVaultPath { path: abs },
+                        )
+                        .await?,
+                    );
+                }
+                VaultCommands::List => {
+                    let resp =
+                        odin_mcp::send_ipc_request(&socket_path, &IpcRequest::GetStatus).await?;
+                    if let IpcResponse::Status { status } = resp {
+                        println!("Built-in Vault: ~/.ssh, ~/.aws, ~/.gnupg, Keychains, browser profiles, /System");
+                        println!(
+                            "Custom Vault Folders ({}):",
+                            status.state.custom_vault_paths.len()
+                        );
+                        if status.state.custom_vault_paths.is_empty() {
+                            println!("  (none — add one with `odin vault add <folder>`)");
+                        } else {
+                            for p in &status.state.custom_vault_paths {
+                                println!("  - {}", p.display());
+                            }
+                        }
+                    } else {
+                        print_response(resp);
+                    }
+                }
+            },
             Commands::Status => {
                 let resp = odin_mcp::send_ipc_request(&socket_path, &IpcRequest::GetStatus).await?;
                 print_response(resp);

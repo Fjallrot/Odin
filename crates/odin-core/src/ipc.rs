@@ -94,6 +94,12 @@ pub enum IpcRequest {
     SetGuardrails {
         guardrails: Guardrails,
     },
+    AddVaultPath {
+        path: PathBuf,
+    },
+    RemoveVaultPath {
+        path: PathBuf,
+    },
     UndoSnapshot {
         id: Option<String>,
     },

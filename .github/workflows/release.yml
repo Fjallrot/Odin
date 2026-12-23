@@ -105,10 +105,15 @@ jobs:
     needs: [build-macos, build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Generate Homebrew formula (odin.rb)
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          bash scripts/generate-homebrew-formula.sh "$VERSION" dist dist/odin.rb
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

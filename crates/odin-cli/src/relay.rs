@@ -415,6 +415,10 @@ async fn connect_and_pump(
                     _ => {}
                 }
             }
+            _ = engine.state_notify.notified() => {
+                // Push instant lightweight refresh signal to any connected Phone Remote WebSocket
+                let _ = out_tx.try_send(r#"{"type":"state_changed"}"#.to_string());
+            }
             _ = engine.relay_notify.notified() => {
                 // Relay configuration changed; reconnect cleanly
                 break;
@@ -778,6 +782,19 @@ async fn dispatch_remote_control(engine: &DaemonEngine, command: Value) -> Value
             Ok(()) => json!({ "ok": true, "paused": false }),
             Err(e) => json!({ "ok": false, "error": e.to_string() }),
         },
+
+        "revoke_lease" => {
+            let id = command.get("id").and_then(Value::as_str).unwrap_or("");
+            if id.is_empty() {
+                json!({ "ok": false, "error": "Lease ID is required" })
+            } else {
+                match engine.revoke_lease(id).await {
+                    Ok(true) => json!({ "ok": true, "message": format!("Revoked lease {id}") }),
+                    Ok(false) => json!({ "ok": false, "error": "Lease already expired or not found" }),
+                    Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                }
+            }
+        }
 
         "revoke_all" => match engine.revoke_all().await {
             Ok(()) => json!({ "ok": true, "message": "All leases and focus cleared" }),

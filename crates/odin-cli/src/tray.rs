@@ -28,6 +28,8 @@ enum TrayAction {
     ToggleSecretShield,
     ToggleSandboxShell,
     ToggleSoundCues,
+    AddVaultFolder,
+    RemoveVaultFolder(std::path::PathBuf),
     TogglePause,
     RevokeAll,
     TestCard,
@@ -283,6 +285,35 @@ impl OdinTrayApp {
         let _ = guard_sub.append_items(&[&g_del, &g_sh, &g_sens, &g_sec, &g_sb, &g_snd]);
         let _ = menu.append(&guard_sub);
 
+        // Custom Vault Folders submenu (user-configured hard-blocked paths)
+        let vault_sub = Submenu::new(
+            format!("Protected Vault ({})", status.state.custom_vault_paths.len()),
+            true,
+        );
+        let add_vault = MenuItem::new("Add Folder to Vault…", true, None);
+        actions.insert(add_vault.id().clone(), TrayAction::AddVaultFolder);
+        let _ = vault_sub.append(&add_vault);
+        let _ = vault_sub.append(&PredefinedMenuItem::separator());
+        let _ = vault_sub.append(&MenuItem::new(
+            "Built-in: ~/.ssh, ~/.aws, Keychains, browsers",
+            false,
+            None,
+        ));
+        if !status.state.custom_vault_paths.is_empty() {
+            let _ = vault_sub.append(&PredefinedMenuItem::separator());
+            for vp in &status.state.custom_vault_paths {
+                let short = vp
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| format!("Remove: {n}"))
+                    .unwrap_or_else(|| format!("Remove: {}", vp.display()));
+                let item = MenuItem::new(short, true, None);
+                actions.insert(item.id().clone(), TrayAction::RemoveVaultFolder(vp.clone()));
+                let _ = vault_sub.append(&item);
+            }
+        }
+        let _ = menu.append(&vault_sub);
+
         let _ = menu.append(&PredefinedMenuItem::separator());
 
         let pause_item = CheckMenuItem::new("Pause All AI", true, status.state.paused, None);
@@ -446,6 +477,17 @@ impl OdinTrayApp {
                     }
                     let _ = self.rt_handle.block_on(self.engine.set_guardrails(g));
                 }
+            }
+            TrayAction::AddVaultFolder => {
+                if let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Choose Folder to Hard-Lock in Odin Vault")
+                    .pick_folder()
+                {
+                    let _ = self.rt_handle.block_on(self.engine.add_vault_path(folder));
+                }
+            }
+            TrayAction::RemoveVaultFolder(path) => {
+                let _ = self.rt_handle.block_on(self.engine.remove_vault_path(path));
             }
             TrayAction::TogglePause => {
                 if let Ok(status) = self.rt_handle.block_on(self.engine.status()) {

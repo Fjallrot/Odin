@@ -271,6 +271,9 @@ pub struct PolicyState {
     pub paired_clients: Vec<PairedClient>,
     #[serde(default)]
     pub linked_devices: Vec<LinkedDevice>,
+    /// User-added folders hard-blocked from AI access (even inside a Focused Folder or Lease).
+    #[serde(default)]
+    pub custom_vault_paths: Vec<PathBuf>,
 }
 
 impl Default for PolicyState {
@@ -283,6 +286,7 @@ impl Default for PolicyState {
             relay: None,
             paired_clients: Vec::new(),
             linked_devices: Vec::new(),
+            custom_vault_paths: Vec::new(),
         }
     }
 }
@@ -361,7 +365,17 @@ pub fn evaluate(
         };
     }
 
-    // 1. Vault Hard-Block check (NEVER allowed)
+    // 1. Vault Hard-Block check (NEVER allowed — user custom Vault + built-in Vault)
+    for vault_path in &state.custom_vault_paths {
+        if is_within(resolved_path, vault_path) {
+            return PolicyDecision::Deny {
+                reason: format!(
+                    "Hard-blocked by your Odin Vault: {} is protected",
+                    vault_path.display()
+                ),
+            };
+        }
+    }
     match classify_vault(resolved_path) {
         VaultStatus::HardBlocked(reason) => {
             return PolicyDecision::Deny { reason };
@@ -612,5 +626,28 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn custom_vault_hard_blocks_even_inside_focused_folder() {
+        let mut state = PolicyState::default();
+        state.focused_folder = Some(PathBuf::from("/tmp/workspace"));
+        state.custom_vault_paths.push(PathBuf::from("/tmp/workspace/taxes"));
+
+        let blocked = evaluate(
+            &state,
+            Path::new("/tmp/workspace/taxes/2026.pdf"),
+            ActionKind::Read,
+            None,
+        );
+        assert!(matches!(blocked, PolicyDecision::Deny { .. }));
+
+        let allowed = evaluate(
+            &state,
+            Path::new("/tmp/workspace/src/main.rs"),
+            ActionKind::Read,
+            None,
+        );
+        assert!(matches!(allowed, PolicyDecision::Allow { .. }));
     }
 }

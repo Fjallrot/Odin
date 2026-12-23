@@ -34,6 +34,7 @@ struct PendingEntry {
 pub struct DaemonEngine {
     pub socket_path: PathBuf,
     pub relay_notify: Arc<Notify>,
+    pub state_notify: Arc<Notify>,
     state_file: PathBuf,
     audit_file: PathBuf,
     spawn_cards: bool,
@@ -58,6 +59,7 @@ impl DaemonEngine {
         Ok(Arc::new(Self {
             socket_path,
             relay_notify: Arc::new(Notify::new()),
+            state_notify: Arc::new(Notify::new()),
             state_file,
             audit_file,
             spawn_cards,
@@ -378,6 +380,7 @@ impl DaemonEngine {
 
     fn bump_revision(&self) {
         self.revision.fetch_add(1, Ordering::Relaxed);
+        self.state_notify.notify_waiters();
     }
 
     pub fn request_shutdown(&self) {
@@ -418,10 +421,50 @@ impl DaemonEngine {
             anyhow::bail!("Cannot focus a protected vault directory: {reason}");
         }
         let mut st = self.state.lock().await;
+        if st
+            .custom_vault_paths
+            .iter()
+            .any(|v| odin_core::path_guard::is_within(&resolved, v))
+        {
+            anyhow::bail!(
+                "Cannot focus {} because it is inside your Odin Vault",
+                resolved.display()
+            );
+        }
         st.focused_folder = Some(resolved.clone());
         st.save(&self.state_file)?;
         self.bump_revision();
         Ok(resolved)
+    }
+
+    pub async fn add_vault_path(&self, raw_path: PathBuf) -> Result<PathBuf> {
+        let resolved = safe_resolve(&raw_path.to_string_lossy(), None)?;
+        let mut st = self.state.lock().await;
+        if !st.custom_vault_paths.iter().any(|p| p == &resolved) {
+            st.custom_vault_paths.push(resolved.clone());
+        }
+        if let Some(focus) = &st.focused_folder {
+            if odin_core::path_guard::is_within(focus, &resolved) {
+                st.focused_folder = None;
+            }
+        }
+        st.save(&self.state_file)?;
+        self.bump_revision();
+        Ok(resolved)
+    }
+
+    pub async fn remove_vault_path(&self, raw_path: PathBuf) -> Result<bool> {
+        let resolved = safe_resolve(&raw_path.to_string_lossy(), None).unwrap_or(raw_path.clone());
+        let mut st = self.state.lock().await;
+        let before = st.custom_vault_paths.len();
+        st.custom_vault_paths
+            .retain(|p| p != &resolved && p != &raw_path);
+        let removed = st.custom_vault_paths.len() != before;
+        if removed {
+            st.save(&self.state_file)?;
+            self.bump_revision();
+        }
+        Ok(removed)
     }
 
     pub async fn clear_focus(&self) -> Result<()> {
@@ -787,6 +830,25 @@ impl DaemonEngine {
                 match self.set_guardrails(guardrails).await {
                     Ok(()) => send_frame(&mut write_half, &IpcResponse::Ok {
                         message: "Guardrails updated".to_string(),
+                    }).await?,
+                    Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
+                }
+            }
+            IpcRequest::AddVaultPath { path } => {
+                match self.add_vault_path(path).await {
+                    Ok(p) => send_frame(&mut write_half, &IpcResponse::Ok {
+                        message: format!("Added to Odin Vault (hard-blocked): {}", p.display()),
+                    }).await?,
+                    Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
+                }
+            }
+            IpcRequest::RemoveVaultPath { path } => {
+                match self.remove_vault_path(path).await {
+                    Ok(true) => send_frame(&mut write_half, &IpcResponse::Ok {
+                        message: "Removed folder from custom Odin Vault".to_string(),
+                    }).await?,
+                    Ok(false) => send_frame(&mut write_half, &IpcResponse::Error {
+                        message: "Path was not in custom Odin Vault".to_string(),
                     }).await?,
                     Err(e) => send_frame(&mut write_half, &IpcResponse::Error { message: e.to_string() }).await?,
                 }
