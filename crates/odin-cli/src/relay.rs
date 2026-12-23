@@ -5,7 +5,6 @@ use futures_util::{SinkExt, StreamExt};
 use odin_core::policy::{LinkedDevice, RelayConfig};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
@@ -17,9 +16,10 @@ use tracing::{info, warn};
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
-/// Builds a `reqwest::Client` that prefers IPv4 whenever the host has an A record,
-/// avoiding 15s+ hangs on Linux/VPN hosts whose IPv6 route is blackholed, while
-/// still falling back cleanly on IPv6-only networks.
+/// Builds a `reqwest::Client` that pins DNS resolution to IPv4 whenever the host
+/// has an A record, preventing hangs on Linux/VPN hosts whose IPv6 route is
+/// blackholed (note: `local_address(0.0.0.0)` alone still lets hyper try AAAA
+/// records!). Falls back cleanly to default resolution on IPv6-only networks.
 async fn build_http_client(url: &str, timeout: Duration) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .timeout(timeout)
@@ -27,9 +27,14 @@ async fn build_http_client(url: &str, timeout: Duration) -> Result<reqwest::Clie
 
     if let Ok(parsed) = reqwest::Url::parse(url) {
         if let (Some(host), Some(port)) = (parsed.host_str(), parsed.port_or_known_default()) {
-            if let Ok(addrs) = tokio::net::lookup_host((host, port)).await {
-                if addrs.into_iter().any(|a| a.is_ipv4()) {
-                    builder = builder.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+            if let Ok(Ok(addrs)) =
+                tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, port)))
+                    .await
+            {
+                let v4_addrs: Vec<std::net::SocketAddr> =
+                    addrs.into_iter().filter(|a| a.is_ipv4()).collect();
+                if !v4_addrs.is_empty() {
+                    builder = builder.resolve_to_addrs(host, &v4_addrs);
                 }
             }
         }
