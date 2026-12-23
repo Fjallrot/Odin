@@ -226,7 +226,7 @@ export default {
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code"],
         code_challenge_methods_supported: ["S256"],
-        token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+        token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
         scopes_supported: ["odin"],
       });
     }
@@ -236,12 +236,21 @@ export default {
       const body = (await request.json().catch(() => ({}))) as {
         client_name?: string;
         redirect_uris?: string[];
+        token_endpoint_auth_method?: string;
+        grant_types?: string[];
+        response_types?: string[];
       };
       const redirectUris = Array.isArray(body.redirect_uris)
         ? body.redirect_uris.filter((u) => typeof u === "string" && isValidRedirectUri(u))
         : [];
       const clientName = (body.client_name || "ChatGPT / Remote AI").toString().slice(0, 64);
       const clientId = `odin-oauth-${crypto.randomUUID()}`;
+      const requestedAuth = body.token_endpoint_auth_method || "none";
+      const authMethod = ["none", "client_secret_post", "client_secret_basic"].includes(requestedAuth)
+        ? requestedAuth
+        : "none";
+      const clientSecret =
+        authMethod === "none" ? undefined : `odcs_${crypto.randomUUID().replace(/-/g, "")}`;
 
       const idxStub = env.PAIR_CODES.get(env.PAIR_CODES.idFromName("global"));
       await idxStub.fetch("https://odin.internal/oauth-register", {
@@ -254,14 +263,17 @@ export default {
         }),
       });
 
+      console.log("[oauth/register]", clientName, authMethod, redirectUris.length);
       return jsonResponse(
         {
           client_id: clientId,
+          ...(clientSecret ? { client_secret: clientSecret, client_secret_expires_at: 0 } : {}),
+          client_id_issued_at: Math.floor(Date.now() / 1000),
           client_name: clientName,
           redirect_uris: redirectUris,
           grant_types: ["authorization_code"],
           response_types: ["code"],
-          token_endpoint_auth_method: "none",
+          token_endpoint_auth_method: authMethod,
         },
         201
       );
@@ -496,11 +508,17 @@ export default {
         }
       }
 
-      return jsonResponse({
-        access_token: rec.access_token,
-        token_type: "Bearer",
-        scope: "odin",
-      });
+      console.log("[oauth/token] issued bearer token");
+      return jsonResponse(
+        {
+          access_token: rec.access_token,
+          token_type: "Bearer",
+          expires_in: 31536000,
+          scope: "odin",
+        },
+        200,
+        { "Cache-Control": "no-store", Pragma: "no-cache" }
+      );
     }
 
     // 1. Local Odin daemon initializes a 2-minute one-time pairing code
@@ -646,6 +664,9 @@ export default {
 
     // 5a. Universal OAuth-protected MCP endpoint (`POST /mcp`) for ChatGPT Developer Mode!
     if (path === "/mcp" || path === "/mcp/") {
+      if (request.method === "DELETE") {
+        return new Response(null, { status: 204, headers: corsHeaders() });
+      }
       const wwwAuth = {
         "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
       };
@@ -1189,10 +1210,17 @@ export class OdinDeviceRoom implements DurableObject {
         "WWW-Authenticate": `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource"`,
       };
       if (request.method === "GET") {
+        const accept = request.headers.get("Accept") || "";
+        if (accept.includes("text/event-stream")) {
+          return new Response("SSE stream not offered; use POST", { status: 405, headers: corsHeaders() });
+        }
         return jsonResponse({
           service: "odin-relay",
           online: Boolean(this.deviceSocket && this.deviceSocket.readyState === WebSocket.READY_STATE_OPEN),
         });
+      }
+      if (request.method === "DELETE") {
+        return new Response(null, { status: 204, headers: corsHeaders() });
       }
       if (request.method !== "POST") {
         return jsonResponse({ error: "Method not allowed" }, 405);
@@ -2808,7 +2836,14 @@ function demoNormalizeRel(rawPath: string): { rel: string | null; vaultBlocked: 
 
 async function handleDemoMcp(request: Request): Promise<Response> {
   if (request.method === "GET") {
+    const accept = request.headers.get("Accept") || "";
+    if (accept.includes("text/event-stream")) {
+      return new Response("SSE stream not offered; use POST", { status: 405, headers: corsHeaders() });
+    }
     return jsonResponse({ service: "odin-relay", mode: "demo_sandbox", online: true });
+  }
+  if (request.method === "DELETE") {
+    return new Response(null, { status: 204, headers: corsHeaders() });
   }
   if (request.method !== "POST") {
     return jsonResponse({ error: "Method not allowed" }, 405);
@@ -2830,11 +2865,12 @@ async function handleDemoMcp(request: Request): Promise<Response> {
   const params = rpc.params || {};
 
   if (method === "initialize") {
+    const reqProto = typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-03-26";
     return jsonResponse({
       jsonrpc: "2.0",
       id,
       result: {
-        protocolVersion: "2024-11-05",
+        protocolVersion: reqProto,
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: "odin", version: "0.6.0-demo" },
         instructions:
