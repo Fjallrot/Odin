@@ -497,7 +497,7 @@ export default {
             refresh_token: refreshToken,
             token_type: "Bearer",
             expires_in: 3600,
-            scope: "odin",
+            scope: "odin offline_access",
           },
           200,
           { "Cache-Control": "no-store", Pragma: "no-cache" }
@@ -549,7 +549,7 @@ export default {
           ...(issuedRefresh ? { refresh_token: issuedRefresh } : {}),
           token_type: "Bearer",
           expires_in: 3600,
-          scope: "odin",
+          scope: "odin offline_access",
         },
         200,
         { "Cache-Control": "no-store", Pragma: "no-cache" }
