@@ -201,7 +201,7 @@ export default {
       });
     }
 
-    // --- OAuth 2.1 Discovery Metadata (RFC 9728 + RFC 8414) for ChatGPT & MCP Clients ---
+    // --- OAuth 2.1 Discovery Metadata (RFC 9728 + RFC 8414 + OIDC) for ChatGPT & MCP Clients ---
     if (
       path === "/.well-known/oauth-protected-resource" ||
       path === "/.well-known/oauth-protected-resource/mcp"
@@ -210,25 +210,35 @@ export default {
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
         bearer_methods_supported: ["header"],
-        scopes_supported: ["odin"],
+        scopes_supported: ["odin", "offline_access"],
       });
     }
 
     if (
       path === "/.well-known/oauth-authorization-server" ||
-      path === "/.well-known/openid-configuration"
+      path === "/.well-known/oauth-authorization-server/mcp" ||
+      path === "/.well-known/openid-configuration" ||
+      path === "/.well-known/openid-configuration/mcp"
     ) {
       return jsonResponse({
         issuer: origin,
         authorization_endpoint: `${origin}/oauth/authorize`,
         token_endpoint: `${origin}/oauth/token`,
         registration_endpoint: `${origin}/oauth/register`,
+        jwks_uri: `${origin}/.well-known/jwks.json`,
         response_types_supported: ["code"],
-        grant_types_supported: ["authorization_code"],
+        response_modes_supported: ["query"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
         code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
-        scopes_supported: ["odin"],
+        scopes_supported: ["odin", "offline_access"],
+        subject_types_supported: ["public"],
+        id_token_signing_alg_values_supported: ["RS256"],
       });
+    }
+
+    if (path === "/.well-known/jwks.json") {
+      return jsonResponse({ keys: [] });
     }
 
     // Dynamic Client Registration (RFC 7591)
@@ -271,7 +281,7 @@ export default {
           client_id_issued_at: Math.floor(Date.now() / 1000),
           client_name: clientName,
           redirect_uris: redirectUris,
-          grant_types: ["authorization_code"],
+          grant_types: ["authorization_code", "refresh_token"],
           response_types: ["code"],
           token_endpoint_auth_method: authMethod,
         },
@@ -470,8 +480,28 @@ export default {
 
       const grantType = params.grant_type || "";
       const authCode = params.code || "";
+      const refreshToken = params.refresh_token || "";
       const redirectUri = params.redirect_uri || "";
       const codeVerifier = params.code_verifier || "";
+
+      if (grantType === "refresh_token") {
+        if (!refreshToken.startsWith("odrf.")) {
+          return jsonResponse({ error: "invalid_grant", error_description: "Invalid refresh_token" }, 400);
+        }
+        const restoredAccess = `odn1.${refreshToken.slice(5)}`;
+        console.log("[oauth/token] refreshed bearer token");
+        return jsonResponse(
+          {
+            access_token: restoredAccess,
+            refresh_token: refreshToken,
+            token_type: "Bearer",
+            expires_in: 3600,
+            scope: "odin",
+          },
+          200,
+          { "Cache-Control": "no-store", Pragma: "no-cache" }
+        );
+      }
 
       if (grantType !== "authorization_code" || !authCode) {
         return jsonResponse({ error: "invalid_grant", error_description: "Missing grant_type or code" }, 400);
@@ -508,12 +538,16 @@ export default {
         }
       }
 
+      const issuedRefresh = rec.access_token.startsWith("odn1.")
+        ? `odrf.${rec.access_token.slice(5)}`
+        : undefined;
       console.log("[oauth/token] issued bearer token");
       return jsonResponse(
         {
           access_token: rec.access_token,
+          ...(issuedRefresh ? { refresh_token: issuedRefresh } : {}),
           token_type: "Bearer",
-          expires_in: 31536000,
+          expires_in: 3600,
           scope: "odin",
         },
         200,
