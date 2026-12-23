@@ -2,6 +2,8 @@ export interface Env {
   ODIN_ROOMS: DurableObjectNamespace;
   PAIR_CODES: DurableObjectNamespace;
   OPENAI_APPS_CHALLENGE?: string;
+  DEMO_REVIEWER_USER?: string;
+  DEMO_REVIEWER_PASS?: string;
 }
 
 const PAIR_TTL_MS = 120_000; // 2 minutes for ODIN-XXX-YYY pairing code
@@ -299,16 +301,19 @@ export default {
           codeChallenge,
           codeChallengeMethod,
           autoCode,
+          demoEnabled: Boolean(env.DEMO_REVIEWER_PASS?.trim()),
         }),
         200,
         "http://127.0.0.1:47391"
       );
     }
 
-    // OAuth 2.1 Authorization Submit -> consumes ODIN-XXX-YYY & pops up desktop Floating Card!
+    // OAuth 2.1 Authorization Submit -> consumes pairing code (or verified Reviewer Demo credentials)
     if (path === "/oauth/authorize" && request.method === "POST") {
       const body = (await request.json().catch(() => null)) as {
         pairing_code?: string;
+        demo_username?: string;
+        demo_password?: string;
         client_name?: string;
         client_id?: string;
         redirect_uri?: string;
@@ -317,15 +322,14 @@ export default {
       } | null;
 
       const rawCode = normalizePairingCode(body?.pairing_code || "");
+      const demoUser = (body?.demo_username || "").trim().toLowerCase();
+      const demoPass = (body?.demo_password || "").trim();
       const redirectUri = body?.redirect_uri || "";
       const clientId = body?.client_id || "";
       const state = body?.state || "";
       const codeChallenge = body?.code_challenge || "";
       const clientName = (body?.client_name || "ChatGPT").trim().slice(0, 64);
 
-      if (!rawCode) {
-        return jsonResponse({ error: "Please enter the 6-digit code from Odin" }, 400);
-      }
       if (!redirectUri || !isValidRedirectUri(redirectUri)) {
         return jsonResponse({ error: "Invalid OAuth redirect_uri" }, 400);
       }
@@ -339,10 +343,44 @@ export default {
       });
       if (!rateRes.ok) {
         return jsonResponse(
-          { error: "Too many pairing attempts — wait 1 minute and try again." },
+          { error: "Too many sign-in attempts — wait 1 minute and try again." },
           429,
           { "Retry-After": "60" }
         );
+      }
+
+      // Isolated Reviewer Demo Sandbox login (for OpenAI / MCP directory reviewers without desktop install)
+      if (demoUser || demoPass) {
+        const expectedPass = env.DEMO_REVIEWER_PASS?.trim() || "";
+        const expectedUser = (env.DEMO_REVIEWER_USER?.trim() || "reviewer@fjallrot.com").toLowerCase();
+        if (!expectedPass || !constantTimeEqual(demoUser, expectedUser) || !constantTimeEqual(demoPass, expectedPass)) {
+          return jsonResponse({ error: "Invalid reviewer demo username or password" }, 401);
+        }
+        const demoToken = await sha256Hex(`odin-demo-v1:${expectedPass}`);
+        const accessToken = `odn1.demo_sandbox.${demoToken}`;
+        const authCode = `odac_${crypto.randomUUID().replace(/-/g, "")}`;
+
+        await idxStub.fetch("https://odin.internal/oauth-put-code", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            auth_code: authCode,
+            access_token: accessToken,
+            client_id: clientId,
+            redirect_uri: redirectUri,
+            code_challenge: codeChallenge,
+            expires_at: Date.now() + AUTH_CODE_TTL_MS,
+          }),
+        });
+
+        const redir = new URL(redirectUri);
+        redir.searchParams.set("code", authCode);
+        if (state) redir.searchParams.set("state", state);
+        return jsonResponse({ redirect_to: redir.toString() });
+      }
+
+      if (!rawCode) {
+        return jsonResponse({ error: "Please enter the 6-digit code from Odin" }, 400);
       }
       const lookupRes = await idxStub.fetch("https://odin.internal/consume", {
         method: "POST",
@@ -621,6 +659,17 @@ export default {
         return jsonResponse({ error: "invalid_token" }, 401, wwwAuth);
       }
       const [, deviceId, innerToken] = parts;
+      if (deviceId === "demo_sandbox") {
+        const expectedPass = env.DEMO_REVIEWER_PASS?.trim() || "";
+        if (!expectedPass) {
+          return jsonResponse({ error: "invalid_token" }, 401, wwwAuth);
+        }
+        const expectedToken = await sha256Hex(`odin-demo-v1:${expectedPass}`);
+        if (!constantTimeEqual(innerToken, expectedToken)) {
+          return jsonResponse({ error: "invalid_token" }, 401, wwwAuth);
+        }
+        return handleDemoMcp(request);
+      }
       const roomStub = env.ODIN_ROOMS.get(env.ODIN_ROOMS.idFromName(deviceId));
       const headers = new Headers(request.headers);
       headers.set("Authorization", `Bearer ${innerToken}`);
@@ -1222,6 +1271,7 @@ function renderOAuthPage(opts: {
   codeChallenge: string;
   codeChallengeMethod: string;
   autoCode: string;
+  demoEnabled: boolean;
 }): string {
   const safeName = escapeHtml(opts.displayName);
   const cleanAuto = normalizePairingCode(opts.autoCode);
@@ -1327,6 +1377,17 @@ function renderOAuthPage(opts: {
         <p style="margin:6px 0 4px;">Windows (PowerShell):</p>
         <pre>irm https://odin.fjallrot.com/install.ps1 | iex</pre>
       </details>
+      ${
+        opts.demoEnabled
+          ? `<details id="demo-signin">
+        <summary>App Reviewer / Demo Sandbox Sign-In</summary>
+        <p style="margin:8px 0 10px;">Sign in with reviewer demo credentials to test Odin's MCP tools against a virtual sample project (no desktop install required):</p>
+        <input id="demo-user" type="email" autocomplete="username" placeholder="reviewer@fjallrot.com" style="font-size:0.95rem;font-weight:500;letter-spacing:0;text-align:left;padding:10px 12px;margin-bottom:8px;font-family:inherit;" />
+        <input id="demo-pass" type="password" autocomplete="current-password" placeholder="Demo password" style="font-size:0.95rem;font-weight:500;letter-spacing:0;text-align:left;padding:10px 12px;margin-bottom:10px;font-family:inherit;" />
+        <button id="demo-btn" type="button" class="btn btn-sec" style="margin-top:0;" onclick="submitDemoLogin()">Sign In to Demo Sandbox</button>
+      </details>`
+          : ""
+      }
     </div>
 
     <div id="err" class="err"></div>
@@ -1429,6 +1490,38 @@ function renderOAuthPage(opts: {
         if (manualRetry) {
           errEl.textContent = 'Could not reach Odin automatically in this browser. Try "Connect This Computer Automatically" above or verify Odin is running.';
         }
+      }
+    }
+
+    async function submitDemoLogin() {
+      if (submitting) return;
+      const u = (document.getElementById('demo-user')?.value || '').trim();
+      const p = (document.getElementById('demo-pass')?.value || '').trim();
+      if (!u || !p) {
+        errEl.textContent = 'Enter both the reviewer username and password.';
+        return;
+      }
+      submitting = true;
+      errEl.textContent = '';
+      const dbtn = document.getElementById('demo-btn');
+      if (dbtn) { dbtn.disabled = true; dbtn.textContent = 'Signing in…'; }
+      try {
+        const res = await fetch('/oauth/authorize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...oauthParams,
+            demo_username: u,
+            demo_password: p
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.redirect_to) throw new Error(data.error || 'Demo sign-in failed');
+        window.location.href = data.redirect_to;
+      } catch (e) {
+        submitting = false;
+        errEl.textContent = e.message;
+        if (dbtn) { dbtn.disabled = false; dbtn.textContent = 'Sign In to Demo Sandbox'; }
       }
     }
 
@@ -2497,4 +2590,409 @@ function encodeQrSvg(text: string): string {
     }
   }
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><g fill="#121216">${rects}</g></svg>`;
+}
+
+// --- Isolated Virtual Reviewer Demo Sandbox (zero storage, zero real-device access) ---
+const DEMO_FOCUS = "/Users/demo/odin-sample-project";
+const DEMO_FILES: Record<string, string> = {
+  "README.md":
+    "# Odin Sample Project\n\nWelcome to the Odin Reviewer Demo Sandbox.\n\n- Focused Folder: /Users/demo/odin-sample-project\n- TODO: add quickstart examples for multi-device linking\n- All writes save an automatic local undo snapshot.\n",
+  "src/main.rs":
+    'fn main() {\n    // TODO: add health-check subcommand\n    println!("Hello from Odin v0.6.0 Demo Sandbox!");\n}\n',
+  "config/app.toml":
+    'name = "odin-sample-project"\nversion = "0.6.0"\n# TODO: configure custom vault paths\nport = 8080\n',
+};
+
+const DEMO_DEVICE_PROP = {
+  type: "string",
+  description:
+    "Optional linked device alias (e.g. 'linux', 'windows') added via `odin link`. Omit or use 'local' for this machine.",
+};
+
+const DEMO_TOOLS = [
+  {
+    name: "odin_status",
+    description:
+      "Inspect Odin's current Focused Folder, active Time-Based Leases, linked devices, and guardrail status so you stay politely inside the user's authorized workspace.",
+    annotations: {
+      title: "Check Odin Workspace Status",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: { device: DEMO_DEVICE_PROP },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_file",
+    description:
+      "Read a text file on the user's device (or a linked Odin device). Automatically protected by Odin's Focused Folder, Vault denylist, and Secret Leak Shield.",
+    annotations: {
+      title: "Read Local File",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Absolute or Focused-Folder-relative file path" },
+        start_line: { type: "integer", minimum: 1, description: "Optional 1-based start line" },
+        end_line: { type: "integer", minimum: 1, description: "Optional 1-based inclusive end line" },
+        device: DEMO_DEVICE_PROP,
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "write_file",
+    description:
+      "Create or overwrite a file. Odin automatically saves an undo snapshot first and shows an Ask-First card if outside the Focused Folder or touching sensitive files.",
+    annotations: {
+      title: "Create or Overwrite File",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Target file path" },
+        content: { type: "string", description: "Full text content to write" },
+        device: DEMO_DEVICE_PROP,
+      },
+      required: ["path", "content"],
+    },
+  },
+  {
+    name: "edit_file",
+    description:
+      "Surgically replace exact text inside an existing file. Odin shows a diff preview on Ask-First cards and captures an automatic undo snapshot.",
+    annotations: {
+      title: "Edit Local File",
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Target file path" },
+        old_text: { type: "string", description: "Exact existing text to replace" },
+        new_text: { type: "string", description: "Replacement text" },
+        replace_all: { type: "boolean", description: "Replace every occurrence (default false)" },
+        device: DEMO_DEVICE_PROP,
+      },
+      required: ["path", "old_text", "new_text"],
+    },
+  },
+  {
+    name: "delete_file",
+    description:
+      "Delete a single regular file. Protected by Ask-on-Delete guardrail and automatic undo snapshot.",
+    annotations: {
+      title: "Delete Local File",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Path to file to delete" },
+        device: DEMO_DEVICE_PROP,
+      },
+      required: ["path"],
+    },
+  },
+  {
+    name: "list_dir",
+    description:
+      "List files and folders in a directory (skipping heavy build dirs and hidden vault paths).",
+    annotations: {
+      title: "List Directory Contents",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Directory path (defaults to Focused Folder if omitted)" },
+        max_depth: { type: "integer", minimum: 1, maximum: 4, description: "Recursion depth (default 2)" },
+        device: DEMO_DEVICE_PROP,
+      },
+    },
+  },
+  {
+    name: "search_files",
+    description:
+      "Search text or regex across files in a directory. Secret snippets are automatically redacted when Secret Leak Shield is active.",
+    annotations: {
+      title: "Search Local Files",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "Directory to search (defaults to Focused Folder if omitted)" },
+        query: { type: "string", description: "Text or regex pattern" },
+        regex: { type: "boolean", description: "Treat query as regular expression (default false)" },
+        device: DEMO_DEVICE_PROP,
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "run_command",
+    description:
+      "Run a shell command headlessly in the background (no terminal window opens). On macOS/Linux, writes are OS-sandboxed to the Focused Folder + /tmp.",
+    annotations: {
+      title: "Run Sandboxed Local Command",
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "Shell command to run" },
+        cwd: { type: "string", description: "Working directory (defaults to Focused Folder)" },
+        timeout_secs: { type: "integer", minimum: 1, maximum: 120, description: "Execution timeout in seconds (default 30)" },
+        device: DEMO_DEVICE_PROP,
+      },
+      required: ["command"],
+    },
+  },
+];
+
+function demoNormalizeRel(rawPath: string): { rel: string | null; vaultBlocked: boolean; outsideFocus: boolean } {
+  const p = (rawPath || "").trim();
+  if (!p || p === "." || p === "./" || p === DEMO_FOCUS || p === `${DEMO_FOCUS}/`) {
+    return { rel: "", vaultBlocked: false, outsideFocus: false };
+  }
+  const lower = p.toLowerCase();
+  if (
+    lower.includes(".ssh") ||
+    lower.includes(".aws") ||
+    lower.includes(".gnupg") ||
+    lower.includes("keychain") ||
+    lower.startsWith("/system")
+  ) {
+    return { rel: null, vaultBlocked: true, outsideFocus: true };
+  }
+  if (p.includes("..")) {
+    return { rel: null, vaultBlocked: false, outsideFocus: true };
+  }
+  if (p.startsWith(`${DEMO_FOCUS}/`)) {
+    return { rel: p.slice(DEMO_FOCUS.length + 1).replace(/^\/+/, ""), vaultBlocked: false, outsideFocus: false };
+  }
+  if (p.startsWith("/") || p.startsWith("~")) {
+    return { rel: null, vaultBlocked: false, outsideFocus: true };
+  }
+  return { rel: p.replace(/^\.\//, ""), vaultBlocked: false, outsideFocus: false };
+}
+
+async function handleDemoMcp(request: Request): Promise<Response> {
+  if (request.method === "GET") {
+    return jsonResponse({ service: "odin-relay", mode: "demo_sandbox", online: true });
+  }
+  if (request.method !== "POST") {
+    return jsonResponse({ error: "Method not allowed" }, 405);
+  }
+  const rpc = (await request.json().catch(() => null)) as {
+    id?: unknown;
+    method?: string;
+    params?: Record<string, unknown>;
+  } | null;
+  if (!rpc || typeof rpc !== "object") {
+    return jsonResponse({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400);
+  }
+  if (!("id" in rpc) || rpc.id === undefined) {
+    return new Response(null, { status: 202, headers: corsHeaders() });
+  }
+
+  const id = rpc.id;
+  const method = rpc.method || "";
+  const params = rpc.params || {};
+
+  if (method === "initialize") {
+    return jsonResponse({
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: "2024-11-05",
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: "odin", version: "0.6.0-demo" },
+        instructions:
+          "Odin Reviewer Demo Sandbox: Focused Folder is /Users/demo/odin-sample-project. Call `odin_status` first.",
+      },
+    });
+  }
+  if (method === "ping") {
+    return jsonResponse({ jsonrpc: "2.0", id, result: {} });
+  }
+  if (method === "tools/list") {
+    return jsonResponse({ jsonrpc: "2.0", id, result: { tools: DEMO_TOOLS } });
+  }
+  if (method === "tools/call") {
+    const tool = String(params.name || "");
+    const args = (params.arguments || {}) as Record<string, unknown>;
+    const [text, isError] = runDemoTool(tool, args);
+    return jsonResponse({
+      jsonrpc: "2.0",
+      id,
+      result: { content: [{ type: "text", text }], isError },
+    });
+  }
+  return jsonResponse({
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32601, message: `Method not found: ${method}` },
+  });
+}
+
+function runDemoTool(tool: string, args: Record<string, unknown>): [string, boolean] {
+  switch (tool) {
+    case "odin_status":
+      return [
+        [
+          "Odin v0.6.0 (Reviewer Demo Sandbox)",
+          "Status: ACTIVE",
+          `Focused Folder: ${DEMO_FOCUS}`,
+          "Active Time-Based Leases:",
+          "None",
+          "Linked Remote Devices (pass `device: \"<name>\"` on any tool):",
+          "None",
+          "Guardrails: ask_on_delete=true, ask_on_shell=true, ask_on_sensitive_file=true, secret_leak_shield=true, sandbox_shell=true, sound_cues=true",
+        ].join("\n"),
+        false,
+      ];
+
+    case "list_dir": {
+      const check = demoNormalizeRel(String(args.path || ""));
+      if (check.vaultBlocked) {
+        return ["Hard-blocked by Odin Vault: credential and system directories are never accessible to AI.", true];
+      }
+      if (check.outsideFocus) {
+        return [
+          `Ask-First protection active: ${args.path} is outside Focused Folder (${DEMO_FOCUS}). On a live desktop install, Odin pops up a Floating Ask-First Card for user approval.`,
+          true,
+        ];
+      }
+      const prefix = check.rel ? `${check.rel.replace(/\/+$/, "")}/` : "";
+      const entries = Object.keys(DEMO_FILES)
+        .filter((k) => k.startsWith(prefix))
+        .map((k) => k.slice(prefix.length))
+        .sort();
+      return [entries.length ? entries.join("\n") : "(empty directory)", false];
+    }
+
+    case "read_file": {
+      const p = String(args.path || "");
+      const check = demoNormalizeRel(p);
+      if (check.vaultBlocked) {
+        return [`Hard-blocked by Odin Vault: "${p}" is a protected credential/system path and cannot be read.`, true];
+      }
+      if (check.outsideFocus) {
+        return [
+          `Ask-First card triggered: "${p}" is outside your Focused Folder (${DEMO_FOCUS}). In Odin Desktop, a native floating card asks the user to Allow Once, grant a 15m/1h Lease, Focus Folder, or Deny.`,
+          true,
+        ];
+      }
+      const rel = check.rel || "";
+      const content = DEMO_FILES[rel];
+      if (content === undefined) {
+        return [`File not found in demo workspace: ${DEMO_FOCUS}/${rel}`, true];
+      }
+      return [content, false];
+    }
+
+    case "search_files": {
+      const query = String(args.query || "");
+      const check = demoNormalizeRel(String(args.path || ""));
+      if (check.vaultBlocked) {
+        return ["Hard-blocked by Odin Vault.", true];
+      }
+      if (check.outsideFocus) {
+        return [`Ask-First protection active: path is outside Focused Folder (${DEMO_FOCUS}).`, true];
+      }
+      const hits: string[] = [];
+      for (const [fname, content] of Object.entries(DEMO_FILES)) {
+        content.split("\n").forEach((line, idx) => {
+          if (line.toLowerCase().includes(query.toLowerCase())) {
+            hits.push(`${fname}:${idx + 1}: ${line}`);
+          }
+        });
+      }
+      return [hits.length ? hits.join("\n") : `No matches found for "${query}" in ${DEMO_FOCUS}.`, false];
+    }
+
+    case "write_file": {
+      const p = String(args.path || "");
+      const content = String(args.content || "");
+      const check = demoNormalizeRel(p);
+      if (check.vaultBlocked) {
+        return [`Hard-blocked by Odin Vault: cannot write to "${p}".`, true];
+      }
+      if (check.outsideFocus || !check.rel) {
+        return [`Ask-First card triggered: "${p}" is outside Focused Folder (${DEMO_FOCUS}).`, true];
+      }
+      DEMO_FILES[check.rel] = content;
+      return [
+        `Wrote ${content.length} bytes to ${DEMO_FOCUS}/${check.rel} (Auto-Undo snapshot saved: snap-demo-01).`,
+        false,
+      ];
+    }
+
+    case "edit_file": {
+      const p = String(args.path || "");
+      const oldText = String(args.old_text || "");
+      const newText = String(args.new_text || "");
+      const check = demoNormalizeRel(p);
+      if (check.vaultBlocked) return [`Hard-blocked by Odin Vault: "${p}".`, true];
+      if (check.outsideFocus || !check.rel) return [`Ask-First card triggered: "${p}" is outside Focused Folder.`, true];
+      const existing = DEMO_FILES[check.rel];
+      if (existing === undefined) return [`File not found: ${DEMO_FOCUS}/${check.rel}`, true];
+      if (!existing.includes(oldText)) return [`old_text not found in ${check.rel}`, true];
+      DEMO_FILES[check.rel] = args.replace_all
+        ? existing.split(oldText).join(newText)
+        : existing.replace(oldText, newText);
+      return [`Edited ${DEMO_FOCUS}/${check.rel} (Auto-Undo snapshot saved: snap-demo-02).`, false];
+    }
+
+    case "delete_file": {
+      const p = String(args.path || "");
+      const check = demoNormalizeRel(p);
+      if (check.vaultBlocked) return [`Hard-blocked by Odin Vault: "${p}".`, true];
+      return [
+        `Ask-on-Delete guardrail triggered for "${p}". On Odin Desktop, deleting a file requires explicit approval on a Floating Ask-First Card and saves an Auto-Undo snapshot first.`,
+        true,
+      ];
+    }
+
+    case "run_command": {
+      const cmd = String(args.command || "").trim();
+      return [
+        `Ask-on-Shell guardrail triggered for command "${cmd}". On Odin Desktop, shell commands require explicit Ask-First approval and run headlessly inside macOS sandbox-exec or Linux Bubblewrap.`,
+        true,
+      ];
+    }
+
+    default:
+      return [`Unknown tool: ${tool}`, true];
+  }
 }
