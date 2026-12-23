@@ -79,6 +79,10 @@ impl DaemonEngine {
         }
     }
 
+    pub fn is_relay_connected(&self) -> bool {
+        self.relay_connected.load(Ordering::Relaxed)
+    }
+
     pub async fn relay_config(&self) -> Option<RelayConfig> {
         self.state.lock().await.relay.clone()
     }
@@ -627,6 +631,13 @@ impl DaemonEngine {
         let relay_shutdown = self.shutdown_tx.subscribe();
         tokio::spawn(async move {
             crate::relay::run_relay_loop(relay_engine, relay_shutdown).await;
+        });
+
+        // Localhost-only auto-pair helper (127.0.0.1:47391) for zero-typing AI platform OAuth login
+        let local_engine = self.clone();
+        let local_shutdown = self.shutdown_tx.subscribe();
+        tokio::spawn(async move {
+            crate::local_pair::run_local_pair_server(local_engine, local_shutdown).await;
         });
 
         let mut shutdown_rx = self.shutdown_tx.subscribe();

@@ -72,14 +72,15 @@ function securityHeaders(): Record<string, string> {
   };
 }
 
-function htmlResponse(html: string, status = 200): Response {
+function htmlResponse(html: string, status = 200, extraConnectSrc = ""): Response {
+  const connectSrc = extraConnectSrc ? `'self' ${extraConnectSrc}` : "'self'";
   return new Response(html, {
     status,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
       "Cache-Control": "no-store",
       "Content-Security-Policy":
-        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        `default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src ${connectSrc}; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
       ...securityHeaders(),
     },
   });
@@ -270,6 +271,7 @@ export default {
       const state = url.searchParams.get("state") || "";
       const codeChallenge = url.searchParams.get("code_challenge") || "";
       const codeChallengeMethod = url.searchParams.get("code_challenge_method") || "S256";
+      const autoCode = url.searchParams.get("auto_code") || "";
 
       if (!redirectUri || !isValidRedirectUri(redirectUri)) {
         return jsonResponse({ error: "invalid_request", error_description: "Invalid redirect_uri" }, 400);
@@ -295,7 +297,10 @@ export default {
           state,
           codeChallenge,
           codeChallengeMethod,
-        })
+          autoCode,
+        }),
+        200,
+        "http://127.0.0.1:47391"
       );
     }
 
@@ -1120,8 +1125,10 @@ function renderOAuthPage(opts: {
   state: string;
   codeChallenge: string;
   codeChallengeMethod: string;
+  autoCode: string;
 }): string {
   const safeName = escapeHtml(opts.displayName);
+  const cleanAuto = normalizePairingCode(opts.autoCode);
   const payload = JSON.stringify({
     client_id: opts.clientId,
     client_name: opts.displayName,
@@ -1139,13 +1146,13 @@ function renderOAuthPage(opts: {
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #f5f5f7; --card: #ffffff; --border: rgba(0,0,0,0.12);
-      --text: #1c1c1e; --muted: #6e6e73; --accent: #007aff;
+      --bg: #f5f5f7; --card: #ffffff; --surface: #ececf0; --border: rgba(0,0,0,0.12);
+      --text: #1c1c1e; --muted: #6e6e73; --accent: #007aff; --green: #15803d;
     }
     @media (prefers-color-scheme: dark) {
       :root {
-        --bg: #111216; --card: #1c1e24; --border: rgba(255,255,255,0.12);
-        --text: #f5f5f7; --muted: #8e8e93; --accent: #0a84ff;
+        --bg: #111216; --card: #1c1e24; --surface: #252832; --border: rgba(255,255,255,0.12);
+        --text: #f5f5f7; --muted: #8e8e93; --accent: #0a84ff; --green: #34d399;
       }
     }
     * { box-sizing: border-box; }
@@ -1155,38 +1162,99 @@ function renderOAuthPage(opts: {
       background: var(--bg); color: var(--text); padding: 20px;
     }
     .box {
-      width: 100%; max-width: 430px; background: var(--card);
-      border: 1px solid var(--border); border-radius: 16px; padding: 24px;
+      width: 100%; max-width: 440px; background: var(--card);
+      border: 1px solid var(--border); border-radius: 18px; padding: 26px;
     }
-    h1 { margin: 0 0 6px; font-size: 1.25rem; }
-    p { margin: 0 0 18px; color: var(--muted); font-size: 0.9rem; line-height: 1.5; }
-    label { display: block; font-size: 0.82rem; font-weight: 600; margin-bottom: 6px; }
+    h1 { margin: 0 0 6px; font-size: 1.28rem; }
+    p { margin: 0 0 16px; color: var(--muted); font-size: 0.9rem; line-height: 1.5; }
+    .status-banner {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px; margin-bottom: 16px;
+      font-size: 0.9rem; line-height: 1.45; text-align: center;
+    }
+    .status-banner.ok { border-color: var(--accent); color: var(--text); }
+    .btn, a.btn {
+      display: block; width: 100%; padding: 13px; border: none; border-radius: 12px;
+      background: var(--accent); color: #fff; font-weight: 600; font-size: 0.98rem;
+      cursor: pointer; text-align: center; text-decoration: none; font-family: inherit;
+    }
+    .btn:disabled { opacity: 0.6; cursor: wait; }
+    .btn-sec {
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+      margin-top: 8px; font-size: 0.88rem; padding: 10px;
+    }
+    .divider {
+      display: flex; align-items: center; gap: 10px; margin: 18px 0 14px;
+      color: var(--muted); font-size: 0.78rem;
+    }
+    .divider::before, .divider::after { content: ""; flex: 1; height: 1px; background: var(--border); }
     input {
-      width: 100%; padding: 14px 12px; border-radius: 12px; font-size: 1.8rem; font-weight: 700;
+      width: 100%; padding: 12px; border-radius: 12px; font-size: 1.6rem; font-weight: 700;
       letter-spacing: 0.18em; text-align: center;
       border: 1.5px solid var(--border); background: transparent; color: var(--text);
-      margin-bottom: 14px; font-family: ui-monospace, Menlo, monospace;
+      margin-bottom: 12px; font-family: ui-monospace, Menlo, monospace;
     }
     input:focus { outline: none; border-color: var(--accent); }
-    button {
-      width: 100%; padding: 13px; border: none; border-radius: 12px;
-      background: var(--accent); color: #fff; font-weight: 600; font-size: 1rem; cursor: pointer;
-    }
-    button:disabled { opacity: 0.6; cursor: wait; }
     .err { color: #ef4444; margin-top: 12px; font-size: 0.85rem; text-align: center; }
+    details { margin-top: 16px; font-size: 0.82rem; color: var(--muted); }
+    summary { cursor: pointer; font-weight: 600; color: var(--text); }
+    pre {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 9px;
+      padding: 10px; overflow-x: auto; font-size: 0.76rem; color: var(--text);
+      font-family: ui-monospace, Menlo, monospace; margin: 8px 0;
+    }
+    .hidden { display: none; }
   </style>
 </head>
 <body>
   <div class="box">
     <h1>◉ Connect ${safeName}</h1>
-    <p>Open <strong>Odin → Show Pairing Key &amp; QR</strong> on your computer and enter the 6-digit code.</p>
-    <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="482 917" maxlength="14" autofocus />
-    <button id="btn" onclick="submitPair()">Connect ${safeName}</button>
+    <p id="subtitle">Automatically linking this computer to ${safeName}…</p>
+
+    <div id="auto-status" class="status-banner ok">
+      Looking for Odin on this computer…
+    </div>
+
+    <div id="fallback" class="hidden">
+      <a id="handoff-btn" class="btn" href="#">⚡ Connect This Computer Automatically</a>
+      <button type="button" class="btn btn-sec" onclick="tryLocalAutoPair(true)">Retry Auto-Detect</button>
+
+      <div class="divider">or enter a 6-digit code from another computer</div>
+
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="482 917" maxlength="14" />
+      <button id="btn" class="btn" onclick="submitPair()">Connect with Code</button>
+
+      <details>
+        <summary>Don't have Odin installed on this computer yet?</summary>
+        <p style="margin:8px 0 4px;">Install Odin (starts automatically in the background), then click <strong>Retry Auto-Detect</strong>:</p>
+        <pre>curl -fsSL https://odin.fjallrot.com/install.sh | sh</pre>
+        <p style="margin:6px 0 4px;">Windows (PowerShell):</p>
+        <pre>irm https://odin.fjallrot.com/install.ps1 | iex</pre>
+      </details>
+    </div>
+
     <div id="err" class="err"></div>
   </div>
   <script>
     const oauthParams = ${payload};
+    const initialAutoCode = ${JSON.stringify(cleanAuto)};
     const codeInput = document.getElementById('code');
+    const statusBox = document.getElementById('auto-status');
+    const fallbackBox = document.getElementById('fallback');
+    const subtitle = document.getElementById('subtitle');
+    const errEl = document.getElementById('err');
+    const btn = document.getElementById('btn');
+    let submitting = false;
+
+    // Build clean return_to URL (without any previous auto_code) for Safari 1-click handoff
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('auto_code');
+    if (window.location.search.includes('auto_code=')) {
+      history.replaceState(null, '', cleanUrl.pathname + cleanUrl.search);
+    }
+    document.getElementById('handoff-btn').href =
+      'http://127.0.0.1:47391/handoff?return_to=' + encodeURIComponent(cleanUrl.toString());
+
     codeInput.addEventListener('input', () => {
       const digits = codeInput.value.replace(/\\D/g, '');
       if (digits.length === 6 && /^\\d+$/.test(codeInput.value.replace(/[\\s-]/g, ''))) {
@@ -1194,30 +1262,85 @@ function renderOAuthPage(opts: {
         submitPair();
       }
     });
-    async function submitPair() {
-      const btn = document.getElementById('btn');
-      if (btn.disabled) return;
-      const err = document.getElementById('err');
-      err.textContent = '';
-      btn.disabled = true;
-      btn.textContent = 'Tap Approve on your computer…';
+
+    async function submitPair(explicitCode) {
+      if (submitting) return;
+      const code = (explicitCode || codeInput.value || '').trim();
+      if (!code) {
+        errEl.textContent = 'Enter a 6-digit pairing code or click Connect This Computer.';
+        return;
+      }
+      submitting = true;
+      errEl.textContent = '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = 'Click Approve on your computer…';
+      }
+      statusBox.classList.remove('hidden');
+      statusBox.classList.add('ok');
+      statusBox.innerHTML = '<strong>◉ Odin detected!</strong><br />Click <strong>Approve Pairing</strong> on the floating Odin card on your computer…';
+      subtitle.textContent = 'Confirm the pairing card on your screen to finish connecting ' + oauthParams.client_name + '.';
+
       try {
         const res = await fetch('/oauth/authorize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             ...oauthParams,
-            pairing_code: codeInput.value.trim()
+            pairing_code: code
           })
         });
         const data = await res.json();
         if (!res.ok || !data.redirect_to) throw new Error(data.error || 'Pairing failed');
+        statusBox.innerHTML = '<strong>✓ Computer paired!</strong> Returning to ' + oauthParams.client_name + '…';
         window.location.href = data.redirect_to;
       } catch (e) {
-        err.textContent = e.message;
-        btn.disabled = false;
-        btn.textContent = 'Connect ${safeName}';
+        submitting = false;
+        errEl.textContent = e.message;
+        fallbackBox.classList.remove('hidden');
+        statusBox.classList.add('hidden');
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = 'Connect with Code';
+        }
       }
+    }
+
+    async function tryLocalAutoPair(manualRetry) {
+      if (submitting) return;
+      errEl.textContent = '';
+      statusBox.classList.remove('hidden');
+      statusBox.textContent = 'Connecting to Odin on this computer…';
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5500);
+        const res = await fetch('http://127.0.0.1:47391/local-pair', {
+          method: 'POST',
+          mode: 'cors',
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error('local-pair unavailable');
+        const data = await res.json();
+        if (!data || !data.ok || !data.pairing_code) throw new Error('missing pairing code');
+        codeInput.value = data.pairing_code;
+        await submitPair(data.pairing_code);
+      } catch (_e) {
+        // Either Safari blocked https->localhost fetch, or Odin is not running on this machine yet
+        statusBox.classList.add('hidden');
+        fallbackBox.classList.remove('hidden');
+        subtitle.textContent = 'Click below to connect this computer automatically, or enter a 6-digit code from another computer.';
+        if (manualRetry) {
+          errEl.textContent = 'Could not reach Odin automatically in this browser. Try "Connect This Computer Automatically" above or verify Odin is running.';
+        }
+      }
+    }
+
+    if (initialAutoCode) {
+      codeInput.value = initialAutoCode;
+      submitPair(initialAutoCode);
+    } else {
+      tryLocalAutoPair(false);
     }
   </script>
 </body>

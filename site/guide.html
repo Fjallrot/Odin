@@ -410,13 +410,7 @@
             <pre><code>curl -fsSL https://odin.fjallrot.com/install.sh | sh</code></pre>
             <button class="copy-btn" onclick="copyCode(this)">Copy</button>
           </div>
-          <p>Installs to <code>~/.local/bin/odin</code> and auto-configures detected AI apps.</p>
-          <p><strong>macOS background startup:</strong></p>
-          <div class="code-wrap">
-            <pre><code>launchctl load -w ~/Library/LaunchAgents/com.odin.daemon.plist</code></pre>
-            <button class="copy-btn" onclick="copyCode(this)">Copy</button>
-          </div>
-          <p>You'll see the small <strong>Odin Eye icon</strong> appear in your top-right Menu Bar.</p>
+          <p>Installs to <code>~/.local/bin/odin</code>, auto-configures detected AI apps, and <strong>starts Odin automatically in the background</strong> (look for the small <strong>Odin Eye icon</strong> in your Mac Menu Bar).</p>
         </div>
 
         <div class="box">
@@ -502,7 +496,7 @@ odin card --demo</code></pre>
           </tr>
           <tr>
             <td><strong>ChatGPT Web</strong></td>
-            <td>In ChatGPT → Settings → Apps &amp; Connectors → Developer Mode → Create, enter MCP URL <code>https://odin-relay.fjallrot.com/mcp</code> (OAuth), run <code>odin pair</code> on your computer, enter the 6-digit code, and click <strong>Approve</strong>.</td>
+            <td>Add the Odin plugin (or MCP URL <code>https://odin-relay.fjallrot.com/mcp</code> with OAuth) and click <strong>Connect / Login</strong>. Odin on your computer is <strong>detected automatically</strong>—just click <strong>Approve Pairing</strong> on the floating card (zero typing!).</td>
           </tr>
         </tbody>
       </table>

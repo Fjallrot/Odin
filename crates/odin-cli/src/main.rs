@@ -1,4 +1,5 @@
 mod daemon;
+mod local_pair;
 mod relay;
 mod tray;
 
@@ -766,8 +767,43 @@ async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str, wait_inter
                 print!("\nApprove pairing? [Y/n]: ");
                 let _ = io::stdout().flush();
 
-                let mut line = String::new();
-                let _ = io::stdin().read_line(&mut line);
+                // Race terminal input against desktop floating-card approval so clicking Approve
+                // on macOS/Windows immediately exits cleanly without showing a stale-request error.
+                let mut stdin_task = tokio::task::spawn_blocking(|| {
+                    let mut line = String::new();
+                    let _ = io::stdin().read_line(&mut line);
+                    line
+                });
+
+                let line = loop {
+                    tokio::select! {
+                        res = &mut stdin_task => {
+                            break Some(res.unwrap_or_default());
+                        }
+                        _ = tokio::time::sleep(std::time::Duration::from_millis(350)) => {
+                            if let Ok(IpcResponse::Status { status }) =
+                                odin_mcp::send_ipc_request(socket_path, &IpcRequest::GetStatus).await
+                            {
+                                if status.state.paired_clients.len() > initial_paired_count {
+                                    println!("\n✓ Pairing approved on desktop! Your device is now connected.");
+                                    break None;
+                                }
+                            }
+                            if let Ok(IpcResponse::PendingList { requests }) =
+                                odin_mcp::send_ipc_request(socket_path, &IpcRequest::ListPendingApprovals).await
+                            {
+                                if !requests.iter().any(|r| r.request_id == req.request_id) {
+                                    println!("\nPairing request was handled on desktop.");
+                                    break None;
+                                }
+                            }
+                        }
+                    }
+                };
+
+                let Some(line) = line else {
+                    return Ok(());
+                };
                 let ans = line.trim().to_ascii_lowercase();
                 let approve = ans.is_empty() || ans == "y" || ans == "yes";
 
@@ -793,6 +829,17 @@ async fn run_pair_cli(socket_path: &std::path::Path, relay_url: &str, wait_inter
                         } else {
                             println!("✗ Pairing denied.");
                         }
+                    }
+                    IpcResponse::Error { .. } => {
+                        if let Ok(IpcResponse::Status { status }) =
+                            odin_mcp::send_ipc_request(socket_path, &IpcRequest::GetStatus).await
+                        {
+                            if status.state.paired_clients.len() > initial_paired_count {
+                                println!("✓ Pairing approved! Your device is now connected.");
+                                return Ok(());
+                            }
+                        }
+                        print_response(res);
                     }
                     other => print_response(other),
                 }
@@ -907,7 +954,22 @@ fn install_odin(
         );
         std::fs::write(&plist_path, plist)?;
         println!("✓ Wrote silent macOS LaunchAgent: {}", plist_path.display());
-        println!("  Start now: launchctl load -w \"{}\"", plist_path.display());
+        let _ = std::process::Command::new("launchctl")
+            .args(["unload", &plist_path.to_string_lossy()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let loaded = std::process::Command::new("launchctl")
+            .args(["load", "-w", &plist_path.to_string_lossy()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if loaded {
+            println!("✓ Started Odin silently in the background (Eye icon in Menu Bar)");
+        } else {
+            println!("  Start now: launchctl load -w \"{}\"", plist_path.display());
+        }
     }
 
     #[cfg(target_os = "windows")]
@@ -925,7 +987,34 @@ fn install_odin(
                 "✓ Wrote silent Windows Startup launcher: {}",
                 vbs_path.display()
             );
-            println!("  Start now (hidden): wscript \"{}\"", vbs_path.display());
+            let started = std::process::Command::new("wscript")
+                .arg(&vbs_path)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .is_ok();
+            if started {
+                println!("✓ Started Odin silently in the background (Eye icon in System Tray)");
+            } else {
+                println!("  Start now (hidden): wscript \"{}\"", vbs_path.display());
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let headless = std::env::var("DISPLAY").is_err() && std::env::var("WAYLAND_DISPLAY").is_err();
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("daemon");
+        if headless {
+            cmd.arg("--headless");
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if cmd.spawn().is_ok() {
+            println!("✓ Started Odin background daemon");
         }
     }
 

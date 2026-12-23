@@ -523,9 +523,8 @@
 
   <script>
     const snippets = {
-      auto: `# Installs silent macOS LaunchAgent and configures all detected AI apps:
-odin install --all
-launchctl load -w ~/Library/LaunchAgents/com.odin.daemon.plist`,
+      auto: `# Installs Odin, configures all detected AI apps, and starts Odin automatically:
+odin install --all`,
       antigravity: `# Installs the native Antigravity plugin (MCP + Skill + Rules + Eye Icon):
 odin install --antigravity`,
       claude: `# Double-click odin-darwin-arm64.mcpb from GitHub Releases, or run:
@@ -534,15 +533,11 @@ odin install --claude`,
 odin install --cursor`,
       codex: `# Adds [mcp_servers.odin] to ~/.codex/config.toml:
 odin install --codex`,
-      chatgpt: `# 1. In ChatGPT -> Settings -> Apps & Connectors -> Developer Mode -> Create:
-#    MCP Server URL: https://odin-relay.fjallrot.com/mcp
-#    Authentication: OAuth
-#
-# 2. Run on your computer to mint a 2-minute pairing code:
-odin pair
-#
-# 3. Type the 6-digit code into the ChatGPT OAuth popup and click
-#    "Approve Pairing" on the floating Odin card on your desktop!`
+      chatgpt: `# 1. Install Odin on your computer (starts automatically in the background).
+# 2. In ChatGPT -> Connect Odin (MCP URL: https://odin-relay.fjallrot.com/mcp, OAuth).
+# 3. Your browser automatically detects Odin on this computer and pops up
+#    a native "Approve Pairing" card — click Approve once and you're connected!
+#    (You can also pair a different/remote computer with a 6-digit code via \`odin pair\`.)`
     };
 
     function setOsInstall(os, el) {
