@@ -6,8 +6,11 @@ export interface Env {
   DEMO_REVIEWER_PASS?: string;
 }
 
-const PAIR_TTL_MS = 120_000; // 2 minutes for ODIN-XXX-YYY pairing code
+const PAIR_TTL_MS = 120_000; // 2 minutes for pairing code
 const AUTH_CODE_TTL_MS = 300_000; // 5 minutes for OAuth authorization code
+const RATE_WINDOW_MS = 60_000; // 1 minute abuse-prevention sliding window
+const OAUTH_CLIENT_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days for DCR client registrations
+const SWEEP_DELAY_MS = 5 * 60_000; // 5-minute Durable Object alarm sweep for expired records
 const RPC_TIMEOUT_MS = 120_000; // Allow user time to read & click floating Ask-First card
 
 async function sha256Bytes(input: string): Promise<Uint8Array> {
@@ -767,6 +770,87 @@ export class OdinPairIndex implements DurableObject {
     this.state = state;
   }
 
+  private async scheduleSweep(delayMs = SWEEP_DELAY_MS): Promise<void> {
+    const existing = await this.state.storage.getAlarm();
+    const target = Date.now() + delayMs;
+    if (existing === null || existing > target + 10_000) {
+      await this.state.storage.setAlarm(target);
+    }
+  }
+
+  async alarm(): Promise<void> {
+    const now = Date.now();
+    const toDelete: string[] = [];
+    let hasShortLived = false;
+    let hasClients = false;
+
+    const codes = await this.state.storage.list<{ device_id: string; expires_at: number }>({
+      prefix: "code:",
+    });
+    const activeCodes = await this.state.storage.list<string>({ prefix: "active_code:" });
+    const expiredCodes = new Set<string>();
+    for (const [k, rec] of codes.entries()) {
+      if (!rec || rec.expires_at <= now) {
+        toDelete.push(k);
+        expiredCodes.add(k.slice("code:".length));
+      } else {
+        hasShortLived = true;
+      }
+    }
+    for (const [k, codeVal] of activeCodes.entries()) {
+      if (expiredCodes.has(codeVal) || !codes.has(`code:${codeVal}`)) {
+        toDelete.push(k);
+      }
+    }
+
+    const authCodes = await this.state.storage.list<{ expires_at: number }>({
+      prefix: "oauth_code:",
+    });
+    for (const [k, rec] of authCodes.entries()) {
+      if (!rec || rec.expires_at <= now) {
+        toDelete.push(k);
+      } else {
+        hasShortLived = true;
+      }
+    }
+
+    const rateLimits = await this.state.storage.list<number[]>({ prefix: "rl:" });
+    for (const [k, timestamps] of rateLimits.entries()) {
+      const recent = Array.isArray(timestamps)
+        ? timestamps.filter((ts) => now - ts < RATE_WINDOW_MS)
+        : [];
+      if (recent.length === 0) {
+        toDelete.push(k);
+      } else {
+        hasShortLived = true;
+      }
+    }
+
+    const clients = await this.state.storage.list<{ created_at?: number }>({
+      prefix: "oauth_client:",
+    });
+    for (const [k, rec] of clients.entries()) {
+      if (!rec || typeof rec.created_at !== "number" || now - rec.created_at > OAUTH_CLIENT_TTL_MS) {
+        toDelete.push(k);
+      } else {
+        hasClients = true;
+      }
+    }
+
+    if (toDelete.length > 0) {
+      // Durable Object storage.delete accepts up to 128 keys per batch
+      for (let i = 0; i < toDelete.length; i += 128) {
+        await this.state.storage.delete(toDelete.slice(i, i + 128));
+      }
+    }
+
+    if (hasShortLived) {
+      await this.state.storage.setAlarm(Date.now() + SWEEP_DELAY_MS);
+    } else if (hasClients) {
+      await this.state.storage.setAlarm(Date.now() + 24 * 60 * 60 * 1000);
+    }
+  }
+
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
 
@@ -783,6 +867,7 @@ export class OdinPairIndex implements DurableObject {
       }
       await this.state.storage.put(`active_code:${device_id}`, code);
       await this.state.storage.put(`code:${code}`, { device_id, expires_at });
+      await this.scheduleSweep();
       return jsonResponse({ ok: true });
     }
 
@@ -791,6 +876,12 @@ export class OdinPairIndex implements DurableObject {
       const key = `code:${code}`;
       const record = await this.state.storage.get<{ device_id: string; expires_at: number }>(key);
       await this.state.storage.delete(key); // Always single-use!
+      if (record) {
+        const active = await this.state.storage.get<string>(`active_code:${record.device_id}`);
+        if (active === code) {
+          await this.state.storage.delete(`active_code:${record.device_id}`);
+        }
+      }
       if (!record || record.expires_at < Date.now()) {
         return jsonResponse({ error: "expired_or_invalid" }, 404);
       }
@@ -799,17 +890,19 @@ export class OdinPairIndex implements DurableObject {
 
     if (url.pathname === "/check-rate" && request.method === "POST") {
       const { ip } = (await request.json()) as { ip: string };
-      const key = `rl:${ip || "unknown"}`;
+      // Hash IP before writing to storage so raw client IP addresses are never persisted
+      const ipHash = await sha256Hex(`odin-rl-v1:${ip || "unknown"}`);
+      const key = `rl:${ipHash}`;
       const now = Date.now();
-      const windowMs = 60_000;
       const maxAttempts = 6;
       const existing = (await this.state.storage.get<number[]>(key)) || [];
-      const recent = existing.filter((ts) => now - ts < windowMs);
+      const recent = existing.filter((ts) => now - ts < RATE_WINDOW_MS);
       if (recent.length >= maxAttempts) {
         return jsonResponse({ error: "rate_limited" }, 429);
       }
       recent.push(now);
       await this.state.storage.put(key, recent);
+      await this.scheduleSweep();
       return jsonResponse({ ok: true });
     }
 
@@ -819,7 +912,11 @@ export class OdinPairIndex implements DurableObject {
         client_name: string;
         redirect_uris: string[];
       };
-      await this.state.storage.put(`oauth_client:${rec.client_id}`, rec);
+      await this.state.storage.put(`oauth_client:${rec.client_id}`, {
+        ...rec,
+        created_at: Date.now(),
+      });
+      await this.scheduleSweep(24 * 60 * 60 * 1000);
       return jsonResponse({ ok: true });
     }
 
@@ -840,6 +937,7 @@ export class OdinPairIndex implements DurableObject {
         expires_at: number;
       };
       await this.state.storage.put(`oauth_code:${rec.auth_code}`, rec);
+      await this.scheduleSweep();
       return jsonResponse({ ok: true });
     }
 
