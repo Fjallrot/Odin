@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Odin User Guide — Setup, Pairing &amp; Multi-Device</title>
+  <meta name="description" content="Step-by-step guide to installing Odin, connecting AI apps, pairing Phone Remote, and linking Mac, Windows, and Linux computers end-to-end encrypted." />
+  <meta property="og:title" content="Odin User Guide — Setup, Pairing &amp; Multi-Device" />
+  <meta property="og:description" content="Install Odin, connect Claude/Cursor/ChatGPT/Antigravity, pair your phone, and link multiple computers with AES-256-GCM end-to-end encryption." />
+  <meta property="og:image" content="https://odin.fjallrot.com/logo.png" />
+  <meta property="og:url" content="https://odin.fjallrot.com/guide.html" />
+  <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+  <link rel="apple-touch-icon" href="./logo.png" />
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f5f7;
+      --surface: #ffffff;
+      --surface-2: #ebebee;
+      --border: rgba(0, 0, 0, 0.10);
+      --text: #1c1c1e;
+      --text-2: #48484f;
+      --muted: #6e6e73;
+      --accent: #007aff;
+      --accent-soft: rgba(0, 122, 255, 0.11);
+      --accent-fg: #ffffff;
+      --green: #15803d;
+      --green-soft: rgba(21, 128, 61, 0.12);
+      --amber: #b45309;
+      --amber-soft: rgba(217, 119, 6, 0.13);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111216;
+        --surface: #1b1c22;
+        --surface-2: #24262e;
+        --border: rgba(255, 255, 255, 0.11);
+        --text: #f5f5f7;
+        --text-2: #d1d1d6;
+        --muted: #8e8e93;
+        --accent: #0a84ff;
+        --accent-soft: rgba(10, 132, 255, 0.16);
+        --accent-fg: #ffffff;
+        --green: #34d399;
+        --green-soft: rgba(52, 211, 153, 0.14);
+        --amber: #fbbf24;
+        --amber-soft: rgba(251, 191, 36, 0.14);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 0 22px;
+    }
+
+    nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 20px 0;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 1.05rem;
+      color: var(--text);
+    }
+    .brand img { width: 28px; height: 28px; }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 20px;
+      font-size: 0.92rem;
+    }
+    .nav-links a { color: var(--text-2); }
+    .nav-links a:hover, .nav-links a.active { color: var(--text); text-decoration: none; font-weight: 600; }
+
+    header.guide-hero {
+      padding: 40px 0 28px;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      font-size: clamp(1.9rem, 3.8vw, 2.65rem);
+      line-height: 1.15;
+      letter-spacing: -0.025em;
+      margin: 0 0 12px;
+    }
+
+    .lead {
+      font-size: 1.05rem;
+      color: var(--text-2);
+      margin: 0 0 22px;
+      max-width: 64ch;
+    }
+
+    .toc {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .toc a {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      font-weight: 500;
+    }
+    .toc a:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+      text-decoration: none;
+    }
+
+    section {
+      padding: 36px 0;
+      border-top: 1px solid var(--border);
+    }
+
+    h2 {
+      font-size: 1.45rem;
+      letter-spacing: -0.02em;
+      margin: 0 0 10px;
+    }
+
+    h3 {
+      font-size: 1.04rem;
+      margin: 22px 0 8px;
+    }
+
+    p { margin: 0 0 12px; color: var(--text-2); }
+    p strong, li strong { color: var(--text); }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 20px;
+      color: var(--text-2);
+    }
+    li { margin-bottom: 6px; }
+
+    code {
+      font-family: var(--mono);
+      font-size: 0.86em;
+      background: var(--surface-2);
+      padding: 2px 6px;
+      border-radius: 6px;
+      color: var(--text);
+    }
+
+    .code-wrap {
+      position: relative;
+      margin: 10px 0 16px;
+    }
+
+    pre {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 76px 14px 16px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 0.83rem;
+      line-height: 1.55;
+      margin: 0;
+      color: var(--text);
+    }
+    pre code {
+      background: transparent;
+      padding: 0;
+      font-size: inherit;
+    }
+
+    .copy-btn {
+      position: absolute;
+      top: 10px;
+      right: 10px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.76rem;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    .copy-btn:hover { border-color: var(--accent); color: var(--accent); }
+
+    .steps {
+      display: grid;
+      gap: 12px;
+      margin: 14px 0 18px;
+    }
+
+    .step {
+      display: grid;
+      grid-template-columns: 34px 1fr;
+      gap: 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      align-items: start;
+    }
+
+    .step-num {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 700;
+      font-size: 0.92rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .step h4 {
+      margin: 0 0 4px;
+      font-size: 0.98rem;
+      color: var(--text);
+    }
+    .step p:last-child { margin-bottom: 0; }
+
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      margin: 14px 0;
+    }
+    @media (max-width: 760px) { .grid-2 { grid-template-columns: 1fr; } }
+
+    .box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .box h3 { margin-top: 0; }
+    .box p:last-child, .box ul:last-child { margin-bottom: 0; }
+
+    .callout {
+      border-radius: 12px;
+      padding: 14px 16px;
+      margin: 14px 0 18px;
+      font-size: 0.92rem;
+      border: 1px solid var(--border);
+      background: var(--accent-soft);
+      color: var(--text);
+    }
+    .callout.green { background: var(--green-soft); }
+    .callout.amber { background: var(--amber-soft); }
+    .callout strong { color: var(--text); }
+
+    .diagram {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+      margin: 16px 0;
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      gap: 12px;
+      align-items: center;
+      text-align: center;
+    }
+    @media (max-width: 680px) {
+      .diagram { grid-template-columns: 1fr; }
+    }
+    .diagram-node {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .diagram-node .tag {
+      display: inline-block;
+      font-size: 0.72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+    .diagram-arrow {
+      font-weight: 700;
+      color: var(--accent);
+      font-size: 0.9rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+      font-size: 0.88rem;
+      margin: 12px 0;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    th {
+      background: var(--surface-2);
+      color: var(--text);
+      font-weight: 600;
+    }
+    td { color: var(--text-2); }
+    tr:last-child td { border-bottom: none; }
+
+    footer {
+      padding: 32px 0 48px;
+      border-top: 1px solid var(--border);
+      font-size: 0.85rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="./index.html">
+        <img src="./logo.svg" alt="Odin Eye Logo" />
+        <span>Odin</span>
+      </a>
+      <div class="nav-links">
+        <a href="./index.html">Home</a>
+        <a href="./guide.html" class="active">User Guide</a>
+        <a href="https://odin-relay.fjallrot.com/remote">Phone Remote</a>
+        <a href="https://github.com/Fjallrot/Odin">GitHub</a>
+      </div>
+    </nav>
+
+    <header class="guide-hero">
+      <div class="pill">Step-by-Step User Guide</div>
+      <h1>Getting Started with Odin</h1>
+      <p class="lead">
+        Everything you need to install Odin, set a Focused Folder, connect your AI assistants,
+        pair your phone for remote approvals, and link multiple computers together—with zero
+        accounts and end-to-end encryption.
+      </p>
+      <div class="toc">
+        <a href="#install">1. Install</a>
+        <a href="#permissions">2. Focused Folders &amp; Leases</a>
+        <a href="#ai-apps">3. Connect AI Apps</a>
+        <a href="#phone">4. Pair Your Phone</a>
+        <a href="#computers">5. Link Two Computers</a>
+        <a href="#linux">6. Headless Linux Servers</a>
+        <a href="#security">7. Security &amp; Privacy</a>
+        <a href="#faq">8. Troubleshooting &amp; CLI</a>
+      </div>
+    </header>
+
+    <!-- 1. INSTALL -->
+    <section id="install">
+      <h2>1. Install Odin (2 minutes)</h2>
+      <p>Odin is a single Rust binary that runs silently in the background. Choose your OS:</p>
+
+      <div class="grid-2">
+        <div class="box">
+          <h3>macOS &amp; Linux</h3>
+          <div class="code-wrap">
+            <pre><code>curl -fsSL https://odin.fjallrot.com/install.sh | sh</code></pre>
+            <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+          </div>
+          <p>Installs to <code>~/.local/bin/odin</code> and auto-configures detected AI apps.</p>
+          <p><strong>macOS background startup:</strong></p>
+          <div class="code-wrap">
+            <pre><code>launchctl load -w ~/Library/LaunchAgents/com.odin.daemon.plist</code></pre>
+            <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+          </div>
+          <p>You'll see the small <strong>Odin Eye icon</strong> appear in your top-right Menu Bar.</p>
+        </div>
+
+        <div class="box">
+          <h3>Windows (PowerShell)</h3>
+          <div class="code-wrap">
+            <pre><code>irm https://odin.fjallrot.com/install.ps1 | iex</code></pre>
+            <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+          </div>
+          <p>Installs to <code>%LOCALAPPDATA%\Odin\odin.exe</code>, creates a silent Startup launcher, and configures detected AI apps.</p>
+          <p>Look for the <strong>Odin Eye icon</strong> in your system tray (bottom-right).</p>
+        </div>
+      </div>
+
+      <p>Verify Odin is running and try the floating card preview:</p>
+      <div class="code-wrap">
+        <pre><code>odin status
+odin card --demo</code></pre>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+    </section>
+
+    <!-- 2. PERMISSIONS -->
+    <section id="permissions">
+      <h2>2. How Odin Protects You</h2>
+      <p>Odin stays completely out of your way while keeping your machine safe:</p>
+
+      <div class="grid-2">
+        <div class="box">
+          <h3>Focused Folder (Zero-Popup Zone)</h3>
+          <p>Click the <strong>Odin Eye icon → Pick Focused Folder…</strong> (or run <code>odin focus ~/code/my-app</code>). Inside that folder, your AI can read, edit, and build freely without popups. Symlinks and <code>../</code> escapes are blocked.</p>
+        </div>
+        <div class="box">
+          <h3>Floating Ask-First Cards</h3>
+          <p>Whenever an AI touches a file outside your Focused Folder, deletes files, runs a shell command, or opens a sensitive file (like <code>.env</code>), a compact card pops up showing the exact diff or command.</p>
+        </div>
+        <div class="box">
+          <h3>Time-Based Leases (15m / 1h)</h3>
+          <p>Need to let an AI work in a second folder briefly? Click <strong>15m</strong> or <strong>1h</strong> right on the floating card (or in the Menu Bar). The permission auto-expires when the timer hits zero.</p>
+        </div>
+        <div class="box">
+          <h3>Vault, Secret Shield &amp; Auto-Undo</h3>
+          <ul>
+            <li><strong>Hard-Locked Vault:</strong> <code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.gnupg</code>, Keychains, and browser profiles are permanently blocked.</li>
+            <li><strong>Secret Leak Shield:</strong> Spots API keys and private keys on read and offers <strong>Allow Redacted</strong>.</li>
+            <li><strong>Auto-Undo:</strong> Every AI edit saves an instant snapshot—click <strong>Undo Recent Changes</strong> or run <code>odin undo</code>.</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout amber">
+        <strong>Instant Panic Switches:</strong> Click <strong>Pause All AI</strong> in the Menu Bar (or run <code>odin pause</code>) to freeze every AI call immediately, or <strong>Revoke All &amp; Clear Focus</strong> (<code>odin revoke --all</code>) to clear all permissions at once.
+      </div>
+    </section>
+
+    <!-- 3. CONNECT AI APPS -->
+    <section id="ai-apps">
+      <h2>3. Connect Your AI Apps</h2>
+      <p>The installer runs <code>odin install --all</code> automatically to configure any AI apps already on your computer. You can also connect individual apps anytime:</p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>AI Platform</th>
+            <th>How to Connect</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Antigravity</strong></td>
+            <td>Run <code>odin install --antigravity</code> (installs MCP server + Odin skill + safety rules).</td>
+          </tr>
+          <tr>
+            <td><strong>Claude Desktop</strong></td>
+            <td>Double-click the <code>.mcpb</code> bundle from <a href="https://github.com/Fjallrot/Odin/releases/latest">GitHub Releases</a>, or run <code>odin install --claude</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>Cursor</strong></td>
+            <td>Use the <a href="cursor://anysphere.cursor-deeplink/mcp/install?name=odin&amp;config=eyJjb21tYW5kIjoib2RpbiIsImFyZ3MiOlsibWNwIl19">1-Click Cursor Install</a>, or run <code>odin install --cursor</code>.</td>
+          </tr>
+          <tr>
+            <td><strong>OpenAI Codex</strong></td>
+            <td>Run <code>odin install --codex</code> (adds <code>[mcp_servers.odin]</code> to <code>~/.codex/config.toml</code>).</td>
+          </tr>
+          <tr>
+            <td><strong>ChatGPT Web</strong></td>
+            <td>In ChatGPT → Settings → Apps &amp; Connectors → Developer Mode → Create, enter MCP URL <code>https://odin-relay.fjallrot.com/mcp</code> (OAuth), run <code>odin pair</code> on your computer, enter the 6-digit code, and click <strong>Approve</strong>.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <!-- 4. PAIR PHONE -->
+    <section id="phone">
+      <h2>4. Pair Your Phone (Odin Remote — Optional)</h2>
+      <p>
+        Pair an iPhone or Android phone to approve or deny Ask-First cards, pause AI, or undo changes
+        when you step away from your desk. <strong>Your phone is optional</strong>—you don't need it to use Odin or to link computers.
+      </p>
+
+      <div class="steps">
+        <div class="step">
+          <div class="step-num">1</div>
+          <div>
+            <h4>Show the QR code on your computer</h4>
+            <p>Click <strong>Odin Eye icon → Paired Devices → Show Pairing Key &amp; QR…</strong> (or run <code>odin pair</code> in a terminal).</p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">2</div>
+          <div>
+            <h4>Scan with your phone's camera</h4>
+            <p>Tap the link that appears, then tap <strong>Connect Now</strong>. Your phone and computer perform an end-to-end encrypted key exchange automatically—no typing needed.</p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">3</div>
+          <div>
+            <h4>Approve on your computer</h4>
+            <p>Click <strong>Approve Pairing</strong> on the floating card (or press <strong>Enter</strong> in the terminal). Verify the short 6-character Safety Code matches.</p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">4</div>
+          <div>
+            <h4>Optional: Add to Home Screen</h4>
+            <p>In Safari (iOS) or Chrome (Android), tap <strong>Share → Add to Home Screen</strong> to install <strong>Odin Remote</strong> as a lightweight app icon. You can pair multiple computers to the same phone and switch between them at the top.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. LINK TWO COMPUTERS -->
+    <section id="computers">
+      <h2>5. Link Two Computers (Mac ↔ Linux ↔ Windows)</h2>
+      <p>
+        Want an AI assistant on your Mac or Windows laptop to safely inspect logs, edit code, or run builds on your Linux server (or another desktop)?
+        <strong>No phone and no central account are required.</strong> Think of it like Bluetooth between two machines:
+      </p>
+
+      <div class="diagram">
+        <div class="diagram-node">
+          <div class="tag">Machine A (the one you want to reach)</div>
+          <strong>Run <code>odin pair</code></strong><br />
+          <span style="font-size:0.85rem;color:var(--muted);">Shows a 6-digit code (e.g. <code>482 917</code>) and waits for approval.</span>
+        </div>
+        <div class="diagram-arrow">6-digit code →<br /><span style="font-size:0.75rem;font-weight:500;">AES-256-GCM E2EE</span></div>
+        <div class="diagram-node">
+          <div class="tag">Machine B (where your AI runs)</div>
+          <strong>Enter the code in Odin</strong><br />
+          <span style="font-size:0.85rem;color:var(--muted);">Menu Bar → <em>Link Another Computer…</em><br />or <code>odin link 482917 --name linux</code></span>
+        </div>
+      </div>
+
+      <div class="steps">
+        <div class="step">
+          <div class="step-num">1</div>
+          <div>
+            <h4>On Machine A (e.g. your Linux server or second Mac): generate a code</h4>
+            <div class="code-wrap">
+              <pre><code>odin pair</code></pre>
+              <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+            </div>
+            <p>Leave this open—it displays a 6-digit code (valid for 2 minutes) and waits for your approval.</p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">2</div>
+          <div>
+            <h4>On Machine B (e.g. your Mac or Windows desktop): enter that code</h4>
+            <p><strong>Using the Menu Bar (no extra terminal needed!):</strong> Click the <strong>Odin Eye icon → Paired Devices → Link Another Computer…</strong>, enter the 6-digit code from Machine A and give it a short nickname like <code>linux</code>, then click <strong>Link</strong>.</p>
+            <p><strong>Or using the CLI:</strong></p>
+            <div class="code-wrap">
+              <pre><code>odin link 482917 --name linux</code></pre>
+              <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+            </div>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">3</div>
+          <div>
+            <h4>Approve on Machine A</h4>
+            <p>Click <strong>Approve</strong> on Machine A's floating card, press <strong>Enter</strong> in Machine A's terminal, or tap <strong>Allow</strong> in Odin Remote on your phone.</p>
+          </div>
+        </div>
+        <div class="step">
+          <div class="step-num">4</div>
+          <div>
+            <h4>Verify &amp; use from any AI assistant</h4>
+            <p>Run <code>odin devices</code> on Machine B—you'll see <code>linux</code> listed under <strong>Linked Outbound Devices</strong>. Now just ask your AI: <em>"Check Odin status on my linux device"</em> (it passes <code>device: "linux"</code> on any Odin tool).</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="callout green">
+        <strong>Why don't my computers link automatically when I pair both to my phone?</strong><br />
+        By design, Odin has <strong>no user accounts and no cloud database</strong> tracking which machines you own. Pairing Phone ↔ Mac and Phone ↔ Linux lets your phone control both, while linking Mac ↔ Linux explicitly grants your Mac's AI encrypted access to Linux. Every machine still enforces its own Focused Folder, Vault, and Ask-First cards.
+      </div>
+    </section>
+
+    <!-- 6. HEADLESS LINUX -->
+    <section id="linux">
+      <h2>6. Headless Linux Servers (SSH / VPS)</h2>
+      <p>On a Linux server without a desktop GUI, run Odin in headless mode:</p>
+      <div class="code-wrap">
+        <pre><code>curl -fsSL https://odin.fjallrot.com/install.sh | sh
+nohup odin daemon --headless >/dev/null 2>&1 &
+sleep 1
+odin pair</code></pre>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <ul>
+        <li><strong>Approving during <code>odin pair</code>:</strong> When your phone or another computer connects, <code>odin pair</code> prompts <code>Approve pairing? [Y/n]:</code> right in your SSH window—just press <strong>Enter</strong>.</li>
+        <li><strong>Approving Ask-First requests later:</strong> Either tap <strong>Allow / Deny</strong> on your paired Phone Remote, or run these commands over SSH:</li>
+      </ul>
+      <div class="code-wrap">
+        <pre><code>odin pending            # List waiting Ask-First or Pairing requests
+odin approve            # Approve the oldest pending request (or pass its ID)
+odin deny               # Deny the oldest pending request</code></pre>
+        <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+      </div>
+      <p><strong>Optional kernel sandbox on Linux:</strong> Install Bubblewrap (<code>sudo apt install bubblewrap</code>) and Odin will automatically isolate <code>run_command</code> inside a mount namespace that hides <code>~/.ssh</code>, <code>~/.aws</code>, <code>~/.gnupg</code>, and <code>~/.kube</code>.</p>
+    </section>
+
+    <!-- 7. SECURITY -->
+    <section id="security">
+      <h2>7. Security &amp; Privacy Architecture</h2>
+      <ul>
+        <li><strong>100% Local-First &amp; Zero Telemetry:</strong> Local AI usage never touches any server. No accounts, no analytics, no tracking.</li>
+        <li><strong>True End-to-End Encryption (E2EE):</strong> Remote traffic between Phone Remote ↔ Computer and Computer ↔ Computer is encrypted with <strong>ECDH P-256 + HKDF-SHA-256 + AES-256-GCM</strong>. The QR secret travels in the URL <code>#s=…</code> fragment, which browsers never send over HTTP to the Cloudflare relay.</li>
+        <li><strong>Relay is Blind:</strong> The Cloudflare Worker relay only routes encrypted envelopes and never stores files, diffs, or encryption keys.</li>
+        <li><strong>Instant Revocation:</strong> Lost your phone or retiring a laptop? Click <strong>Unpair</strong> / <strong>Unlink</strong> in the Menu Bar or run <code>odin unpair --all</code> / <code>odin unlink &lt;name&gt;</code>.</li>
+      </ul>
+    </section>
+
+    <!-- 8. FAQ & CLI -->
+    <section id="faq">
+      <h2>8. Troubleshooting &amp; CLI Quick Reference</h2>
+
+      <div class="box" style="margin-bottom:14px;">
+        <h3>Common Questions</h3>
+        <ul>
+          <li><strong>I don't see the Eye icon in my Mac Menu Bar:</strong> Check if Odin is running with <code>odin status</code>. If not, reload the LaunchAgent: <code>launchctl load -w ~/Library/LaunchAgents/com.odin.daemon.plist</code>. On notched MacBooks, also check if other menu bar icons are crowding it off-screen.</li>
+          <li><strong>Only my phone shows up in <code>odin devices</code>:</strong> That means Phone ↔ Computer is paired, and you haven't linked two computers directly yet. Follow <a href="#computers">Section 5</a> to link Mac ↔ Linux/Windows.</li>
+          <li><strong>Do I need to open two terminals to link Mac and Linux?</strong> No—run <code>odin pair</code> in your single SSH terminal on Linux, then click <strong>Mac Menu Bar Eye → Paired Devices → Link Another Computer…</strong> to enter the 6-digit code.</li>
+          <li><strong>How do I update Odin?</strong> Re-run the 1-line installer from <a href="#install">Section 1</a>, then restart the daemon. Your Focus, Vault rules, and paired devices are preserved.</li>
+        </ul>
+      </div>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Command</th>
+            <th>What it does</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td><code>odin status</code></td><td>Show version, Focused Folder, active leases, relay status, and recent activity.</td></tr>
+          <tr><td><code>odin focus &lt;folder&gt;</code></td><td>Give AI full access inside one project folder (<code>odin unfocus</code> clears it).</td></tr>
+          <tr><td><code>odin lease &lt;folder&gt; -m 15</code></td><td>Grant a temporary 15-minute read/write lease on a folder.</td></tr>
+          <tr><td><code>odin undo</code></td><td>Restore the last file modified or deleted by AI.</td></tr>
+          <tr><td><code>odin pair</code></td><td>Generate a 6-digit E2EE pairing code &amp; QR code (expires in 2 minutes).</td></tr>
+          <tr><td><code>odin link &lt;code&gt; --name &lt;alias&gt;</code></td><td>Link another computer running <code>odin pair</code>.</td></tr>
+          <tr><td><code>odin devices</code></td><td>List paired inbound clients (phones/ChatGPT) and linked outbound computers.</td></tr>
+          <tr><td><code>odin pending</code> / <code>odin approve</code></td><td>Inspect and approve pending requests on headless Linux servers.</td></tr>
+          <tr><td><code>odin pause</code> / <code>odin resume</code></td><td>Freeze or resume all AI actions immediately.</td></tr>
+          <tr><td><code>odin revoke --all</code></td><td>Panic switch: clear Focused Folder and revoke every active lease.</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <footer>
+      <span>© 2026 Fjallrót · Built in Rust</span>
+      <span>
+        <a href="./index.html">Odin Home</a> ·
+        <a href="https://fjallrot.com">fjallrot.com</a> ·
+        <a href="https://fjallrot.com/privacy.html">Privacy</a> ·
+        <a href="https://fjallrot.com/security.html">Security</a> ·
+        <a href="https://github.com/Fjallrot/Odin">GitHub</a> ·
+        <a href="mailto:odin@fjallrot.com">odin@fjallrot.com</a>
+      </span>
+    </footer>
+  </div>
+
+  <script>
+    function copyCode(btn) {
+      const pre = btn.parentElement.querySelector('pre');
+      navigator.clipboard.writeText(pre.textContent.trim());
+      const old = btn.textContent;
+      btn.textContent = 'Copied!';
+      setTimeout(() => btn.textContent = old, 1400);
+    }
+  </script>
+</body>
+</html>

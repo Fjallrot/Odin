@@ -361,6 +361,7 @@
       <div class="nav-links">
         <a href="#features">Protection</a>
         <a href="#setup">AI Platforms</a>
+        <a href="./guide.html">User Guide</a>
         <a href="#license">Licensing</a>
         <a href="https://github.com/Fjallrot/Odin">GitHub</a>
       </div>
@@ -386,7 +387,8 @@
         </div>
 
         <div class="cta-row">
-          <a class="btn btn-primary" href="cursor://anysphere.cursor-deeplink/mcp/install?name=odin&amp;config=eyJjb21tYW5kIjoib2RpbiIsImFyZ3MiOlsibWNwIl19">Install in Cursor</a>
+          <a class="btn btn-primary" href="./guide.html">Read the User Guide</a>
+          <a class="btn btn-secondary" href="cursor://anysphere.cursor-deeplink/mcp/install?name=odin&amp;config=eyJjb21tYW5kIjoib2RpbiIsImFyZ3MiOlsibWNwIl19">Install in Cursor</a>
           <a class="btn btn-secondary" href="https://github.com/Fjallrot/Odin/releases/latest/download/odin-darwin-arm64.mcpb">Claude (.mcpb Mac)</a>
           <a class="btn btn-secondary" href="https://github.com/Fjallrot/Odin/releases/latest/download/odin-windows-x86_64.mcpb">Claude (.mcpb Win)</a>
           <a class="btn btn-secondary" href="https://odin-relay.fjallrot.com/pair">Pair ChatGPT Web</a>
@@ -467,7 +469,7 @@
         </div>
         <div class="feature">
           <h3>OS-Sandboxed Commands</h3>
-          <p>Background commands never open noisy terminal windows and run inside macOS <code>sandbox-exec</code> so writes stay strictly inside your Focused Folder.</p>
+          <p>Background commands never open noisy terminal windows and run inside macOS <code>sandbox-exec</code> or Linux Bubblewrap (<code>bwrap</code>) so writes stay strictly inside your Focused Folder.</p>
         </div>
       </div>
     </section>
@@ -484,6 +486,7 @@
       </div>
       <pre id="setup-code"></pre>
       <div class="cta-row" style="margin-top: 14px;">
+        <a class="btn btn-primary" href="./guide.html">Full Setup &amp; Pairing Guide</a>
         <a class="btn btn-secondary" href="cursor://anysphere.cursor-deeplink/mcp/install?name=odin&amp;config=eyJjb21tYW5kIjoib2RpbiIsImFyZ3MiOlsibWNwIl19">1-Click Cursor Install</a>
         <a class="btn btn-secondary" href="https://github.com/Fjallrot/Odin/releases/latest">All Downloads &amp; .mcpb Bundles</a>
         <a class="btn btn-secondary" href="https://odin-relay.fjallrot.com/remote">Open Phone Remote</a>
@@ -538,7 +541,7 @@ odin install --codex`,
 # 2. Run on your computer to mint a 2-minute pairing code:
 odin pair
 #
-# 3. Type the ODIN-XXX-YYY code into the ChatGPT OAuth popup and click
+# 3. Type the 6-digit code into the ChatGPT OAuth popup and click
 #    "Approve Pairing" on the floating Odin card on your desktop!`
     };
 

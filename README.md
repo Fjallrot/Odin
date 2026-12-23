@@ -16,8 +16,11 @@
   - **Sensitive File Guard:** `.env`, private keys (`*.pem`, `*.key`), and `.git/hooks` prompt even inside a Focused Folder.
   - **Secret Leak Shield:** Detects API keys, private keys, and DB credential URIs on `read_file` and offers **Allow Redacted**, **Allow Raw Once**, or **Deny**.
   - **Silent Auto-Undo Snapshots:** Every AI write, edit, or delete saves an automatic backup so you can undo in 1 click from the menu bar or `odin undo`.
-  - **OS-Sandboxed Headless Commands:** On macOS, `run_command` runs completely headlessly (no terminal window) inside `sandbox-exec`, restricting writes to your Focused Folder + `/tmp` and blocking reads of credential vaults at the OS level.
+  - **OS-Sandboxed Headless Commands:** `run_command` runs completely headlessly (no terminal window) inside macOS `sandbox-exec` or Linux Bubblewrap (`bwrap`), restricting writes to your Focused Folder + `/tmp` and blocking reads of credential vaults at the OS level.
+  - **End-to-End Encrypted Phone Remote & Multi-Device Linking:** Pair your phone via 1-tap QR scan (`ECDH P-256 + HKDF-SHA-256 + AES-256-GCM`) or link Mac, Windows, and Linux computers directly with a 6-digit code—zero central accounts, zero telemetry.
   - **Pause & Revoke All:** Instant panic switches in the menu bar and CLI.
+
+> 📖 **Full Illustrated User Guide:** [odin.fjallrot.com/guide.html](https://odin.fjallrot.com/guide.html)
 
 ## Quick Install
 
@@ -65,18 +68,41 @@ This creates a silent macOS LaunchAgent (`~/Library/LaunchAgents/com.odin.daemon
 }
 ```
 
+### Pairing Your Phone & Linking Two Computers
+
+Odin has **no central user accounts**—devices link directly with End-to-End Encryption (`AES-256-GCM`):
+
+- **Pair your phone (optional, for remote approvals):**
+  1. Click **Odin Eye icon → Paired Devices → Show Pairing Key & QR…** (or run `odin pair`).
+  2. Scan the QR code with your phone camera and tap **Connect Now**.
+  3. Click **Approve** on your computer (or press **Enter** in a headless terminal).
+
+- **Link two computers (Mac ↔ Linux ↔ Windows — no phone needed):**
+  1. On **Machine A** (the computer you want to access, e.g. Linux): run `odin pair` to get a 6-digit code (e.g. `482 917`).
+  2. On **Machine B** (where your AI runs, e.g. Mac): click **Odin Eye icon → Paired Devices → Link Another Computer…** (or run `odin link 482917 --name linux`).
+  3. Approve on **Machine A** (click **Approve**, press **Enter**, or tap **Allow** on Phone Remote).
+  4. Verify with `odin devices` on Machine B—any AI tool can now pass `device: "linux"`.
+
+- **Headless Linux servers (SSH / VPS):**
+  ```bash
+  nohup odin daemon --headless >/dev/null 2>&1 &
+  sleep 1
+  odin pair
+  ```
+
 ### CLI Commands
 
 ```bash
 odin daemon                         # Start background daemon + menu bar icon
+odin daemon --headless              # Start headless background daemon (Linux servers)
 odin focus ~/code/my-project        # Give AI full access inside one folder
 odin lease ~/Downloads -m 15        # 15-minute read/write agreement
 odin status                         # Inspect focus, leases, and recent activity
 odin undo                           # Restore the last file changed by AI
-odin pair                           # Mint a 2-min key + scannable QR code (or Menu Bar → Show Pairing Key & QR…)
-odin link ODIN-482-K9P -n linux     # Link another computer (or Menu Bar → Link Another Computer…)
+odin pair                           # Mint a 6-digit E2EE code + scannable QR code
+odin link 482917 --name linux       # Link another computer (or Menu Bar → Link Another Computer…)
 odin unlink linux                   # Remove a linked remote device
-odin pending / odin approve <id>    # Approve requests from terminal on headless Linux servers
+odin pending / odin approve         # Approve requests from terminal on headless Linux servers
 odin devices                        # View paired inbound clients & linked outbound devices
 odin unpair --all                   # Immediately revoke all paired remote clients
 odin pause / odin resume            # Freeze or resume all AI calls
